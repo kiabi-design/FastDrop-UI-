@@ -1,0 +1,93 @@
+name: iOS Beta (Swift + Metal, unsigned IPA)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios-beta/**'
+      - '.github/workflows/ios-beta.yml'
+    tags:
+      - 'ios-beta-*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-beta
+        run: xcodegen generate
+
+      - name: Build (Release, без подписи)
+        working-directory: ios-beta
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project FastDropApp.xcodeproj \
+            -scheme FastDropApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | tail -n 80
+
+      - name: Package IPA
+        run: |
+          set -e
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name 'FastDropApp.app' -type d | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "FastDropApp.app не найден. Содержимое Products:"
+            find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 3 || true
+            exit 1
+          fi
+          echo "APP=$APP"
+          rm -rf "$RUNNER_TEMP/ipa"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          cd "$RUNNER_TEMP/ipa"
+          zip -qry "$GITHUB_WORKSPACE/FastDrop-beta-unsigned.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/FastDrop-beta-unsigned.ipa"
+
+      - name: Check IPA
+        run: |
+          unzip -l FastDrop-beta-unsigned.ipa | grep -E "Payload/FastDropApp.app/(FastDropApp|Info.plist|default.metallib|Assets.car)" || true
+          unzip -l FastDrop-beta-unsigned.ipa | grep -q "default.metallib" || { echo "В IPA нет default.metallib (Metal-шейдеры не скомпилировались)"; exit 1; }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastDrop-beta-ipa
+          path: FastDrop-beta-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+
+      - name: Publish GitHub Release (по тегу ios-beta-*)
+        if: startsWith(github.ref, 'refs/tags/ios-beta-')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: FastDrop-beta-unsigned.ipa
+          prerelease: true

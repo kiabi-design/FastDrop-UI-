@@ -1,0 +1,61 @@
+import Foundation
+
+enum Fmt {
+    static func size(_ bytes: Int) -> String {
+        if bytes <= 0 { return "0 Б" }
+        let units = ["Б", "КБ", "МБ", "ГБ"]
+        var v = Double(bytes)
+        var i = 0
+        while v >= 1024 && i < units.count - 1 {
+            v /= 1024
+            i += 1
+        }
+        let num = String(format: i >= 2 ? "%.2f" : "%.0f", v)
+        return "\(num) \(units[i])"
+    }
+
+    /// Размер в истории: КБ с одной цифрой после запятой.
+    static func sizeHistory(_ b: Int) -> String {
+        if b <= 0 { return "0 Б" }
+        if b < 1024 * 1024 { return String(format: "%.1f КБ", Double(b) / 1024) }
+        if b < 1024 * 1024 * 1024 { return String(format: "%.2f МБ", Double(b) / (1024 * 1024)) }
+        return String(format: "%.2f ГБ", Double(b) / (1024 * 1024 * 1024))
+    }
+
+    static func eta(remaining: Int, speedMBps: Double) -> String {
+        if speedMBps <= 0.05 || remaining <= 0 { return "--:--" }
+        let sec = Int((Double(remaining) / (speedMBps * 1024 * 1024)).rounded())
+        return String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+
+    static func speed(_ v: Double?) -> String {
+        guard let v else { return "—" }
+        return String(format: "%.1f", v)
+    }
+
+    static func date(_ t: Date) -> String {
+        let c = Calendar.current.dateComponents([.day, .month, .hour, .minute], from: t)
+        return String(format: "%02d.%02d %02d:%02d", c.day ?? 0, c.month ?? 0, c.hour ?? 0, c.minute ?? 0)
+    }
+
+    /// Убирает «..», «.», запрещённые символы. Должно совпадать с Dart/Python-версиями.
+    static func sanitizeRelativePath(_ raw: String) -> String {
+        let bad: Set<Character> = [":", "*", "?", "\"", "<", ">", "|"]
+        let segments = raw.replacingOccurrences(of: "\\", with: "/")
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map(String.init)
+            .filter { $0 != "." && $0 != ".." }
+            .map { seg in String(seg.map { bad.contains($0) ? "_" : $0 }) }
+        return segments.isEmpty ? "received_file" : segments.joined(separator: "/")
+    }
+
+    static func symbol(forOS os: String) -> String {
+        switch os {
+        case "iPhone": return "iphone"
+        case "Android": return "smartphone"
+        case "Linux": return "laptopcomputer"
+        case "Windows": return "desktopcomputer"
+        default: return "display"
+        }
+    }
+}
