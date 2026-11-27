@@ -53,13 +53,16 @@ struct HistoryView: View {
         }
     }
 
+    private func metaText(_ item: TransferHistoryItem, isSentTab: Bool) -> String {
+        var text = Fmt.sizeHistory(item.sizeBytes) + " · " + Fmt.date(item.timestamp)
+        if isSentTab { text += " · на " + item.savedPath }
+        return text
+    }
+
     @ViewBuilder
     private func row(_ item: TransferHistoryItem, isSentTab: Bool, p: GlassPalette) -> some View {
         let canOpen = !isSentTab && !item.savedPath.isEmpty
-        let sizeText = Fmt.sizeHistory(item.sizeBytes)
-        let dateText = Fmt.date(item.timestamp)
-        var meta = "\(sizeText) · \(dateText)"
-        if isSentTab { meta += " · на \(item.savedPath)" }
+        let meta = metaText(item, isSentTab: isSentTab)
 
         let content = GlassCard(radius: 22, padding: .sym(h: 16, v: 12)) {
             HStack(spacing: 12) {
