@@ -36,8 +36,7 @@ jobs:
       - name: Build (Release, без подписи)
         working-directory: ios-beta
         run: |
-          set -o pipefail
-          xcodebuild build \
+          if ! xcodebuild build \
             -project FastDropApp.xcodeproj \
             -scheme FastDropApp \
             -configuration Release \
@@ -47,7 +46,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            2>&1 | tee "$RUNNER_TEMP/build.log" | tail -n 80
+            > "$RUNNER_TEMP/build.log" 2>&1; then
+            echo "=== ОШИБКИ СБОРКИ ==="
+            grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u | head -60
+            exit 1
+          fi
+          tail -n 5 "$RUNNER_TEMP/build.log"
 
       - name: Package IPA
         run: |

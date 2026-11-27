@@ -56,9 +56,10 @@ struct HistoryView: View {
     @ViewBuilder
     private func row(_ item: TransferHistoryItem, isSentTab: Bool, p: GlassPalette) -> some View {
         let canOpen = !isSentTab && !item.savedPath.isEmpty
-        let meta = isSentTab
-            ? "\(Fmt.sizeHistory(item.sizeBytes)) · \(Fmt.date(item.timestamp)) · на \(item.savedPath)"
-            : "\(Fmt.sizeHistory(item.sizeBytes)) · \(Fmt.date(item.timestamp))"
+        let sizeText = Fmt.sizeHistory(item.sizeBytes)
+        let dateText = Fmt.date(item.timestamp)
+        var meta = "\(sizeText) · \(dateText)"
+        if isSentTab { meta += " · на \(item.savedPath)" }
 
         let content = GlassCard(radius: 22, padding: .sym(h: 16, v: 12)) {
             HStack(spacing: 12) {

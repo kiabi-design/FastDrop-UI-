@@ -210,12 +210,14 @@ struct HomeView: View {
     // MARK: Очередь
 
     private func queueCard(_ p: GlassPalette) -> some View {
-        GlassCard {
+        var addAction: (() -> Void)? = nil
+        if !model.busy { addAction = { model.openSendMenu() } }
+        return GlassCard {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     GlassLabel("ВЫБРАНО (\(model.queue.count))")
                     Spacer()
-                    GlassChip(label: "Добавить", icon: "plus", action: model.busy ? nil : { model.openSendMenu() })
+                    GlassChip(label: "Добавить", icon: "plus", action: addAction)
                     if !model.busy {
                         Spacer().frame(width: 8)
                         GlassChip(label: "Очистить") { model.clearQueue() }

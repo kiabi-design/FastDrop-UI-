@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuickLook
 import UniformTypeIdentifiers
 
 struct RootView: View {

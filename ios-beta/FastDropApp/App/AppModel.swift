@@ -296,9 +296,12 @@ final class AppModel: ObservableObject {
         if myIps.contains(senderIp) { return }
 
         // Формат: FASTDROP_READY|<ОС>|<название>. Старый формат: FASTDROP_READY|<ОС>.
-        let parts = msg.dropFirst(Config.beaconPrefix.count)
-            .split(separator: "|", omittingEmptySubsequences: false)
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        let body = String(msg.dropFirst(Config.beaconPrefix.count))
+        var parts: [String] = []
+        for piece in body.split(separator: "|", omittingEmptySubsequences: false) {
+            parts.append(String(piece).trimmingCharacters(in: .whitespaces))
+        }
+        if parts.isEmpty { parts = [""] }
         let os = (parts.first ?? "").isEmpty ? "Device" : parts[0]
         let name: String
         if parts.count > 1, !parts[1].isEmpty {

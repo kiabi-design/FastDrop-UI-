@@ -41,12 +41,20 @@ enum Fmt {
     /// Убирает «..», «.», запрещённые символы. Должно совпадать с Dart/Python-версиями.
     static func sanitizeRelativePath(_ raw: String) -> String {
         let bad: Set<Character> = [":", "*", "?", "\"", "<", ">", "|"]
-        let segments = raw.replacingOccurrences(of: "\\", with: "/")
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map(String.init)
-            .filter { $0 != "." && $0 != ".." }
-            .map { seg in String(seg.map { bad.contains($0) ? "_" : $0 }) }
-        return segments.isEmpty ? "received_file" : segments.joined(separator: "/")
+        let replacement: Character = "_"
+        let normalized: String = raw.replacingOccurrences(of: "\\", with: "/")
+
+        var parts: [String] = []
+        for piece in normalized.split(separator: "/", omittingEmptySubsequences: true) {
+            let seg = String(piece)
+            if seg == "." || seg == ".." { continue }
+            var clean = ""
+            for ch in seg {
+                clean.append(bad.contains(ch) ? replacement : ch)
+            }
+            parts.append(clean)
+        }
+        return parts.isEmpty ? "received_file" : parts.joined(separator: "/")
     }
 
     static func symbol(forOS os: String) -> String {
