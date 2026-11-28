@@ -65,7 +65,7 @@ enum BubbleGrouping {
         return head + [more]
     }
 
-    private static func emojiFor(_ name: String) -> String {
+    static func emojiFor(_ name: String) -> String {
         let ext = (name as NSString).pathExtension.lowercased()
         switch ext {
         case "heic", "jpg", "jpeg", "png", "gif", "webp", "tiff", "bmp": return "🖼"
@@ -106,6 +106,25 @@ enum IPCheck {
 /// Прозрачность основного интерфейса меняется по мере протягивания кнопки отправки.
 final class StageBridge: ObservableObject {
     @Published var fade: CGFloat = 0
+    /// Невидимое UIView-«якорь» на месте сцены: из него сцена берёт актуальные границы.
+    weak var anchor: UIView?
+}
+
+/// Ставится фоном под область сцены в SwiftUI и сообщает её положение пузырькам.
+struct StageAnchor: UIViewRepresentable {
+    let bridge: StageBridge
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        bridge.anchor = view
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        bridge.anchor = view
+    }
 }
 
 // MARK: - Математика (как в JS-концепте)
@@ -125,7 +144,7 @@ private func stBack(_ x: CGFloat) -> CGFloat {
     return 1 + (c + 1) * u * u * u + c * u * u
 }
 
-private let stageAccent = UIColor(red: 0.1882, green: 0.8196, blue: 0.3451, alpha: 1)
+private let stageAccent = UIColor(red: 0.20, green: 0.66, blue: 0.34, alpha: 1)
 
 // MARK: - Пузырь
 
@@ -213,7 +232,7 @@ private func startRipple(on layer: CALayer, duration: CFTimeInterval) {
     scale.fromValue = 1.05
     scale.toValue = 1.75
     let fade = CABasicAnimation(keyPath: "opacity")
-    fade.fromValue = 0.55
+    fade.fromValue = 0.4
     fade.toValue = 0.0
     let group = CAAnimationGroup()
     group.animations = [scale, fade]
@@ -277,7 +296,6 @@ final class SendStageView: UIView {
     var onToast: ((String) -> Void)?
     weak var bridge: StageBridge?
 
-    var globalStageRect: CGRect = .zero
     var hasFiles = false { didSet { refreshHint() } }
     var ipValid = false { didSet { refreshHint() } }
     var isWhite = false { didSet { applyTheme() } }
@@ -356,9 +374,9 @@ final class SendStageView: UIView {
         glowView.frame = box
         glowView.isUserInteractionEnabled = false
         glowView.layer.cornerRadius = 42
-        glowView.backgroundColor = stageAccent.withAlphaComponent(0.25)
+        glowView.backgroundColor = stageAccent.withAlphaComponent(0.18)
         glowView.layer.shadowColor = stageAccent.cgColor
-        glowView.layer.shadowOpacity = 0.45
+        glowView.layer.shadowOpacity = 0.3
         glowView.layer.shadowRadius = 16
         glowView.layer.shadowOffset = CGSize(width: 0, height: 6)
         send.addSubview(glowView)
@@ -371,8 +389,8 @@ final class SendStageView: UIView {
         sbi.layer.borderColor = UIColor(white: 1, alpha: 0.9).cgColor
         sbiGradient.frame = box
         sbiGradient.colors = [
-            UIColor(red: 0.1882, green: 0.8196, blue: 0.3451, alpha: 0.82).cgColor,
-            UIColor(red: 0.0784, green: 0.6275, blue: 0.2353, alpha: 0.55).cgColor,
+            UIColor(red: 0.16, green: 0.58, blue: 0.30, alpha: 0.80).cgColor,
+            UIColor(red: 0.07, green: 0.40, blue: 0.20, alpha: 0.55).cgColor,
         ]
         sbiGradient.startPoint = CGPoint(x: 0.1, y: 0.0)
         sbiGradient.endPoint = CGPoint(x: 0.9, y: 1.0)
@@ -439,6 +457,15 @@ final class SendStageView: UIView {
     }
 
     // MARK: Раскладка
+
+    /// Область, где плавают пузырьки: вся ширина экрана и чуть выше/ниже якоря (как в концепте).
+    private func currentStage() -> CGRect {
+        var rect = CGRect(x: 0, y: bounds.height * 0.30, width: bounds.width, height: bounds.height * 0.34)
+        if let a = bridge?.anchor, a.window != nil, a.bounds.width > 1, a.bounds.height > 1 {
+            rect = a.convert(a.bounds, to: self)
+        }
+        return CGRect(x: 0, y: rect.minY - 28, width: bounds.width, height: rect.height + 56)
+    }
 
     private func restCenter() -> CGPoint {
         return CGPoint(x: bounds.midX, y: bounds.height - safeBottom - 58 - 42)
@@ -524,15 +551,18 @@ final class SendStageView: UIView {
         let lg = CGFloat(log10(Double(max(g.bytes, 1))))
         let radius = 26 + 16 * stClamp((lg - 3) / 6, 0, 1)
 
+        let stage = currentStage()
+        let sw = max(stage.width, 1)
+        let sh = max(stage.height, 1)
         var best = CGPoint(x: 0.5, y: 0.5)
         var bestD: CGFloat = -1
         for _ in 0..<28 {
-            let cx = 0.14 + CGFloat.random(in: 0..<1) * 0.72
-            let cy = 0.16 + CGFloat.random(in: 0..<1) * 0.68
-            var d: CGFloat = 1
+            let cx = 0.06 + CGFloat.random(in: 0..<1) * 0.88
+            let cy = 0.10 + CGFloat.random(in: 0..<1) * 0.80
+            var d: CGFloat = 10000
             for o in bubbles {
-                let dx = o.hx - cx
-                let dy = (o.hy - cy) * 0.8
+                let dx = (o.hx - cx) * sw
+                let dy = (o.hy - cy) * sh
                 d = min(d, (dx * dx + dy * dy).squareRoot())
             }
             if d > bestD {
@@ -690,7 +720,7 @@ final class SendStageView: UIView {
         if w < 1 || h < 1 { return }
 
         let rest = restCenter()
-        let stage = convert(globalStageRect, from: nil)
+        let stage = currentStage()
 
         if spring {
             let k: CGFloat = 170
@@ -721,10 +751,16 @@ final class SendStageView: UIView {
         all.append(contentsOf: ghosts)
 
         for b in all {
-            let bx = stage.minX + b.hx * stage.width
-            let by = stage.minY + b.hy * stage.height
-            let wobX = sin(t * 0.7 + b.ph) * 8
-            let wobY = cos(t * 0.55 + b.ph * 1.3) * 8
+            let innerW = max(stage.width - 2 * b.r, 1)
+            let innerH = max(stage.height - 2 * b.r, 1)
+            let bx = stage.minX + b.r + b.hx * innerW
+            let by = stage.minY + b.r + b.hy * innerH
+            let wobX1: CGFloat = sin(t * 0.7 + b.ph) * 14
+            let wobX2: CGFloat = sin(t * 1.3 + b.ph * 2) * 5
+            let wobY1: CGFloat = cos(t * 0.55 + b.ph * 1.3) * 12
+            let wobY2: CGFloat = cos(t * 1.1 + b.ph) * 4
+            let wobX = wobX1 + wobX2
+            let wobY = wobY1 + wobY2
             let orbX = cos(t * 2 + b.ph) * o
             let orbY = sin(t * 2 + b.ph) * o
             let x = (bx + wobX) * (1 - e) + sx * e + orbX
@@ -743,7 +779,9 @@ final class SendStageView: UIView {
             b.view.rippleBox.alpha = 1 - e
             b.view.label.alpha = b.removedAt != nil ? 0 : max(0, 1 - e * 1.2)
             b.view.isUserInteractionEnabled = !busy && b.removedAt == nil
-            circles.append(GooCircle(x: x, y: y, r: b.r * kk))
+            let phaseA = t * 1.4 + b.ph * 1.7
+            let phaseB = t * 0.95 + b.ph * 2.3
+            circles.append(GooCircle(x: x, y: y, r: b.r * kk, amp: 0.1 * b.r * kk, a: phaseA, b: phaseB))
         }
 
         var remaining: [Bubble] = []
@@ -800,7 +838,6 @@ enum Haptic {
 
 struct SendStage: UIViewRepresentable {
     let groups: [BubbleGroup]
-    let stageRect: CGRect
     let hasFiles: Bool
     let ipValid: Bool
     let isWhite: Bool
@@ -822,7 +859,6 @@ struct SendStage: UIViewRepresentable {
         view.onTip = onTip
         view.onRemove = onRemove
         view.onToast = onToast
-        view.globalStageRect = stageRect
         view.hasFiles = hasFiles
         view.ipValid = ipValid
         view.isWhite = isWhite

@@ -1,54 +1,13 @@
 import SwiftUI
 
-/// Состояние «капли» с орбитальными шариками (порт X.orb / X.subs из концепта).
-@MainActor
-final class BlobState {
-    var orb: CGFloat = 1
-    var subR: [CGFloat] = Array(repeating: 18, count: 8)
-    var done = false
-    var idx = 0
-    var count = 1
-    private var last: CFTimeInterval = 0
-
-    func circles(at time: CFTimeInterval, size: CGSize) -> [GooCircle] {
-        var dt: CGFloat = 1.0 / 60.0
-        if last != 0 { dt = CGFloat(min(0.1, time - last)) }
-        last = time
-
-        let f12 = 1 - pow(1 - 0.12, dt * 60)
-        let f06 = 1 - pow(1 - 0.06, dt * 60)
-        let t = CGFloat(time)
-        let cx = size.width / 2
-        let cy = size.height / 2
-
-        let orbTarget: CGFloat = done ? 0 : 1
-        orb += (orbTarget - orb) * f06
-
-        var list: [GooCircle] = []
-        let pulse = 1 + 0.04 * sin(t * 2.2) + (done ? 0.1 : 0)
-        list.append(GooCircle(x: cx, y: cy, r: 46 * pulse))
-
-        let n = min(count, 8)
-        for i in 0..<n {
-            let fi = CGFloat(i)
-            var target: CGFloat = 0
-            if !done && i >= idx { target = 18 + 4 * sin(t * 2.6 + fi) }
-            subR[i] += (target - subR[i]) * f12
-            let a = t * (0.9 + 0.12 * fi) + fi * 2.4
-            let o = (36 + 10 * sin(t * 1.3 + fi)) * orb
-            list.append(GooCircle(x: cx + cos(a) * o, y: cy + sin(a) * o, r: max(subR[i], 0)))
-        }
-        return list
-    }
-}
-
+/// Окно отправки: пузырьки разлетаются по экрану, у каждого свой прогресс,
+/// заполненные втягиваются в «дыру» в центре.
 struct TransferWindow: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.isWhite) private var isWhite
     let isSender: Bool
 
     @State private var snapshot: [OutgoingItem] = []
-    @State private var blob = BlobState()
 
     // MARK: Производные значения
 
@@ -84,6 +43,42 @@ struct TransferWindow: View {
     private var isFailed: Bool { return !model.busy && model.status.hasPrefix("Ошибка") }
     private var isDone: Bool { return !model.busy && model.transferCompleted && !isFailed }
 
+    /// Пузыри и доля каждого, уже переданная получателю.
+    private func sinkItems(done: Bool) -> [SinkItem] {
+        if hasSnapshot {
+            let groups = BubbleGrouping.groups(from: snapshot)
+            let before = max(0, model.currentFileIndex - 1)
+            var doneByKey: [String: Int] = [:]
+            for (i, item) in snapshot.enumerated() {
+                let k = BubbleGrouping.key(for: item)
+                if done || i < before {
+                    doneByKey[k, default: 0] += item.sizeBytes
+                } else if i == before && model.busy {
+                    doneByKey[k, default: 0] += model.transferredBytes
+                }
+            }
+            var list: [SinkItem] = []
+            for g in groups {
+                var sent = 0
+                for key in g.keys { sent += doneByKey[key] ?? 0 }
+                var fraction: Double = 0
+                if done {
+                    fraction = 1
+                } else if g.bytes > 0 {
+                    fraction = min(1, max(0, Double(sent) / Double(g.bytes)))
+                }
+                list.append(SinkItem(key: g.key, emoji: g.emoji, bytes: g.bytes, fraction: fraction))
+            }
+            return list
+        }
+        if isSender { return [] }
+
+        let name = model.currentFileName
+        if name.isEmpty { return [] }
+        let fraction = done ? 1 : min(1, max(0, model.progress))
+        return [SinkItem(key: "rx", emoji: BubbleGrouping.emojiFor(name), bytes: model.totalBytes, fraction: fraction)]
+    }
+
     // MARK: Экран
 
     var body: some View {
@@ -95,9 +90,9 @@ struct TransferWindow: View {
         LiquidBackground {
             VStack(spacing: 0) {
                 topRow(p, done: done, failed: failed)
-                Spacer(minLength: 8)
-                middle(p, value: value, done: done, failed: failed)
-                Spacer(minLength: 8)
+                stage(p, value: value, done: done, failed: failed)
+                titleBlock(p, done: done, failed: failed)
+                Spacer().frame(height: 10)
                 statsCard(p, done: done)
                 Spacer().frame(height: 14)
                 actions(done: done, failed: failed)
@@ -106,12 +101,7 @@ struct TransferWindow: View {
         }
         .onAppear {
             if isSender { snapshot = model.queue }
-            blob.count = max(1, snapshot.count)
-            blob.idx = max(0, model.currentFileIndex - 1)
         }
-        .onChange(of: model.currentFileIndex) { _, v in blob.idx = max(0, v - 1) }
-        .onChange(of: snapshot.count) { _, v in blob.count = max(1, v) }
-        .onChange(of: done) { _, v in blob.done = v }
     }
 
     // MARK: Верх
@@ -142,39 +132,39 @@ struct TransferWindow: View {
         }
     }
 
-    // MARK: Центр: кольцо + капля
+    // MARK: Сцена с пузырьками и дырой
 
-    private func middle(_ p: GlassPalette, value: Double, done: Bool, failed: Bool) -> some View {
-        let ringColors: [Color] = failed
-            ? [Color(hex: 0xFF8A95), Color(hex: 0xFF453A)]
-            : [Color(hex: 0x7DFFA0), Color(hex: 0x1FB84A)]
-        let glowColor: Color = failed ? Color(hex: 0xFF453A, alpha: 0.6) : Color(hex: 0x30D158, alpha: 0.6)
-        let state = blob
+    private func stage(_ p: GlassPalette, value: Double, done: Bool, failed: Bool) -> some View {
+        ZStack {
+            SinkStage(items: sinkItems(done: done), finished: done, failed: failed)
+            centerLabel(value: value, done: done, failed: failed)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-        return VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .stroke(Color(hex: 0x30D158, alpha: 0.18), lineWidth: 14)
-                    .padding(7)
-                Circle()
-                    .trim(from: 0, to: CGFloat(value))
-                    .stroke(
-                        LinearGradient(colors: ringColors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                        style: StrokeStyle(lineWidth: 14, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .shadow(color: glowColor, radius: 8)
-                    .padding(7)
-                    .animation(.easeOut(duration: 0.18), value: value)
-
-                GooView(provider: { time, size in state.circles(at: time, size: size) })
-                    .frame(width: 230, height: 230)
-                    .allowsHitTesting(false)
-
-                centerLabel(p, value: value, done: done, failed: failed)
+    private func centerLabel(value: Double, done: Bool, failed: Bool) -> some View {
+        VStack(spacing: 1) {
+            if failed {
+                Image(systemName: "exclamationmark")
+                    .font(.system(size: 30, weight: .bold))
+            } else if done {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 30, weight: .bold))
+            } else {
+                Text("\(Int((value * 100).rounded()))%")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text(String(format: "%.1f МБ/с", model.speedMBps))
+                    .font(.system(size: 10, weight: .semibold))
+                    .opacity(0.75)
             }
-            .frame(width: 292, height: 292)
+        }
+        .foregroundColor(Color.white.opacity(0.92))
+        .allowsHitTesting(false)
+    }
 
+    private func titleBlock(_ p: GlassPalette, done: Bool, failed: Bool) -> some View {
+        VStack(spacing: 6) {
             Text(fileTitle(done: done))
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(p.fg)
@@ -187,30 +177,6 @@ struct TransferWindow: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
         }
-    }
-
-    private func centerLabel(_ p: GlassPalette, value: Double, done: Bool, failed: Bool) -> some View {
-        VStack(spacing: 2) {
-            if failed {
-                Image(systemName: "exclamationmark")
-                    .font(.system(size: 44, weight: .bold))
-                    .foregroundColor(.white)
-            } else if done {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 44, weight: .bold))
-                    .foregroundColor(.white)
-            } else {
-                Text("\(Int((value * 100).rounded()))%")
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundColor(.white)
-                Text(String(format: "%.1f МБ/с", model.speedMBps))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color.white.opacity(0.85))
-            }
-        }
-        .shadow(color: Color.black.opacity(0.3), radius: 6, x: 0, y: 2)
-        .allowsHitTesting(false)
     }
 
     private func fileTitle(done: Bool) -> String {

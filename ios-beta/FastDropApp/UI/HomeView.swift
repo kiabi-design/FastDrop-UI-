@@ -1,14 +1,6 @@
 import SwiftUI
 import UIKit
 
-private struct StageRectKey: PreferenceKey {
-    static let defaultValue: CGRect = .zero
-
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        value = nextValue()
-    }
-}
-
 /// Контейнер, который гаснет, когда пользователь тянет кнопку отправки к центру.
 private struct FadeContainer<Content: View>: View {
     @ObservedObject var bridge: StageBridge
@@ -45,7 +37,6 @@ struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.isWhite) private var isWhite
     @StateObject private var bridge = StageBridge()
-    @State private var stageRect: CGRect = .zero
     @State private var tip: String?
     @State private var tipTask: Task<Void, Never>?
 
@@ -62,7 +53,6 @@ struct HomeView: View {
                 }
                 SendStage(
                     groups: groupList,
-                    stageRect: stageRect,
                     hasFiles: !model.queue.isEmpty,
                     ipValid: ipValid,
                     isWhite: isWhite,
@@ -75,9 +65,6 @@ struct HomeView: View {
                 )
                 .ignoresSafeArea()
             }
-        }
-        .onPreferenceChange(StageRectKey.self) { rect in
-            stageRect = rect
         }
     }
 
@@ -144,11 +131,7 @@ struct HomeView: View {
             menuLayer
         }
         .frame(minHeight: 120, maxHeight: .infinity)
-        .background(
-            GeometryReader { g in
-                Color.clear.preference(key: StageRectKey.self, value: g.frame(in: .global))
-            }
-        )
+        .background(StageAnchor(bridge: bridge))
         .animation(.easeOut(duration: 0.22), value: model.menuOpen)
     }
 
