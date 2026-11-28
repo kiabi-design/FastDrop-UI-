@@ -2,17 +2,18 @@
 using namespace metal;
 
 // «Жидкие» пузырьки: гладкое слияние кругов (аналог SVG-фильтра goo из концепта).
+// Тело полупрозрачное, по краю светлая кромка, форма слегка «дышит».
 
 struct GooUniforms {
-    float4 color;
+    float4 color;      // rgb — цвет капли, a — прозрачность тела
     float width;
     float height;
     float count;
-    float k;
+    float k;           // насколько «тянется» перемычка при слиянии
     float glowAlpha;
     float glowBlur;
     float glowShift;
-    float pad;
+    float rim;         // яркость светлой кромки
 };
 
 struct GooOut {
@@ -28,12 +29,23 @@ vertex GooOut gooVertex(uint vid [[vertex_id]]) {
     return o;
 }
 
+// На каждый круг два float4: (x, y, r, амплитуда) и (cosA, sinA, cosB, sinB).
 inline float gooField(float2 p, constant float4 *c, int n, float k) {
     float d = 100000.0;
     for (int i = 0; i < n; i++) {
-        float r = c[i].z;
+        float4 a = c[2 * i];
+        float4 w = c[2 * i + 1];
+        float r = a.z;
         if (r < 0.5) { continue; }
-        float di = length(p - c[i].xy) - r;
+        float2 q = p - a.xy;
+        float len = length(q);
+        float2 v = q / max(len, 0.001);
+        float s2 = 2.0 * v.x * v.y;
+        float c2 = v.x * v.x - v.y * v.y;
+        float s3 = v.y * (3.0 - 4.0 * v.y * v.y);
+        float c3 = v.x * (4.0 * v.x * v.x - 3.0);
+        float wob = a.w * (0.6 * (s2 * w.x + c2 * w.y) + 0.4 * (s3 * w.z + c3 * w.w));
+        float di = len - (r + wob);
         float h = max(k - fabs(d - di), 0.0) / k;
         d = min(d, di) - h * h * k * 0.25;
     }
@@ -48,11 +60,19 @@ fragment float4 gooFragment(GooOut in [[stage_in]],
     float d = gooField(p, circles, n, u.k);
     float shape = 1.0 - smoothstep(-0.5, 0.5, d);
     float3 rgb = u.color.rgb;
-    float4 result = float4(rgb * shape, shape);
-    if (u.glowAlpha > 0.0 && shape < 1.0) {
+
+    float aBody = u.color.a * shape;
+    float aRim = u.rim * smoothstep(-4.0, -0.4, d) * shape;
+    float3 rimColor = mix(rgb, float3(0.74, 0.98, 0.82), 0.72);
+
+    float3 premul = rimColor * aRim + rgb * aBody * (1.0 - aRim);
+    float alpha = aRim + aBody * (1.0 - aRim);
+    float4 result = float4(premul, alpha);
+
+    if (u.glowAlpha > 0.0 && d > -0.5) {
         float dg = gooField(p - float2(0.0, u.glowShift), circles, n, u.k);
-        float g = u.glowAlpha * (1.0 - smoothstep(-4.0, u.glowBlur * 1.4, dg));
-        result = result + float4(rgb * g, g) * (1.0 - shape);
+        float g = u.glowAlpha * (1.0 - smoothstep(-2.0, u.glowBlur * 1.4, dg));
+        result = result + float4(rgb * g, g) * (1.0 - result.a);
     }
     return result;
 }

@@ -5,11 +5,22 @@ struct GooCircle {
     var x: Float
     var y: Float
     var r: Float
+    var amp: Float
+    var cosA: Float
+    var sinA: Float
+    var cosB: Float
+    var sinB: Float
 
-    init(x: CGFloat, y: CGFloat, r: CGFloat) {
+    /// amp — амплитуда «дыхания» формы (в пунктах), a и b — фазы двух гармоник.
+    init(x: CGFloat, y: CGFloat, r: CGFloat, amp: CGFloat = 0, a: CGFloat = 0, b: CGFloat = 0) {
         self.x = Float(x)
         self.y = Float(y)
         self.r = Float(r)
+        self.amp = Float(amp)
+        self.cosA = Float(cos(a))
+        self.sinA = Float(sin(a))
+        self.cosB = Float(cos(b))
+        self.sinB = Float(sin(b))
     }
 }
 
@@ -22,7 +33,7 @@ struct GooUniforms {
     var glowAlpha: Float
     var glowBlur: Float
     var glowShift: Float
-    var pad: Float
+    var rim: Float
 }
 
 /// Рисует «жидкие» круги в прозрачный MTKView.
@@ -31,9 +42,11 @@ struct GooUniforms {
 final class GooRenderer: NSObject, MTKViewDelegate {
     var circles: [GooCircle] = []
     var provider: ((CFTimeInterval, CGSize) -> [GooCircle])?
-    var color = SIMD4<Float>(0.1882, 0.8196, 0.3451, 1)
-    var glowAlpha: Float = 0.45
-    var smoothing: Float = 14
+    var color = SIMD4<Float>(0.17, 0.70, 0.33, 1)
+    var bodyAlpha: Float = 0.36
+    var rimAlpha: Float = 0.62
+    var glowAlpha: Float = 0.2
+    var smoothing: Float = 30
 
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
@@ -82,12 +95,16 @@ final class GooRenderer: NSObject, MTKViewDelegate {
 
         var packed: [SIMD4<Float>] = []
         for c in list.prefix(48) {
-            packed.append(SIMD4<Float>(c.x, c.y, c.r, 0))
+            packed.append(SIMD4<Float>(c.x, c.y, c.r, c.amp))
+            packed.append(SIMD4<Float>(c.cosA, c.sinA, c.cosB, c.sinB))
         }
-        if packed.isEmpty { packed.append(SIMD4<Float>(0, 0, 0, 0)) }
+        if packed.isEmpty {
+            packed.append(SIMD4<Float>(0, 0, 0, 0))
+            packed.append(SIMD4<Float>(0, 0, 0, 0))
+        }
 
         var uniforms = GooUniforms(
-            color: color,
+            color: SIMD4<Float>(color.x, color.y, color.z, bodyAlpha),
             width: Float(view.bounds.width),
             height: Float(view.bounds.height),
             count: Float(list.prefix(48).count),
@@ -95,7 +112,7 @@ final class GooRenderer: NSObject, MTKViewDelegate {
             glowAlpha: glowAlpha,
             glowBlur: 16,
             glowShift: 6,
-            pad: 0
+            rim: rimAlpha
         )
 
         enc.setRenderPipelineState(pipeline)
@@ -113,7 +130,7 @@ final class GooRenderer: NSObject, MTKViewDelegate {
 /// SwiftUI-обёртка: сама анимируется, круги приходят из `provider(время, размер)`.
 struct GooView: UIViewRepresentable {
     let provider: (CFTimeInterval, CGSize) -> [GooCircle]
-    var glowAlpha: Float = 0.55
+    var glowAlpha: Float = 0.22
     var active: Bool = true
 
     func makeCoordinator() -> GooRenderer { GooRenderer() }
