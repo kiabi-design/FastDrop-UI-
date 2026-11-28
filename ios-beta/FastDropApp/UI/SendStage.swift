@@ -157,6 +157,8 @@ final class BubbleView: UIView {
     private let radius: CGFloat
     private let ring = UIView()
     private let glow = CAGradientLayer()
+    private let shade = CAGradientLayer()
+    private let spec = CALayer()
 
     init(radius: CGFloat, text: String) {
         self.radius = radius
@@ -174,13 +176,28 @@ final class BubbleView: UIView {
         ring.layer.borderColor = stageAccent.cgColor
         rippleBox.addSubview(ring)
 
+        // Объём капли: тёмный край снизу-справа, мягкий блик и маленький «глинт».
+        shade.frame = bounds
+        shade.type = .radial
+        shade.colors = [UIColor(white: 0, alpha: 0).cgColor, UIColor(white: 0, alpha: 0.22).cgColor]
+        shade.startPoint = CGPoint(x: 0.4, y: 0.35)
+        shade.endPoint = CGPoint(x: 1.02, y: 0.97)
+        shade.cornerRadius = radius
+        layer.addSublayer(shade)
+
         glow.frame = bounds
         glow.type = .radial
-        glow.colors = [UIColor(white: 1, alpha: 0.65).cgColor, UIColor(white: 1, alpha: 0).cgColor]
+        glow.colors = [UIColor(white: 1, alpha: 0.55).cgColor, UIColor(white: 1, alpha: 0).cgColor]
         glow.startPoint = CGPoint(x: 0.35, y: 0.30)
         glow.endPoint = CGPoint(x: 0.942, y: 0.892)
         glow.cornerRadius = radius
         layer.addSublayer(glow)
+
+        spec.frame = CGRect(x: radius * 0.42, y: radius * 0.26, width: radius * 0.38, height: radius * 0.2)
+        spec.cornerRadius = radius * 0.1
+        spec.backgroundColor = UIColor(white: 1, alpha: 0.5).cgColor
+        spec.transform = CATransform3DMakeRotation(-0.55, 0, 0, 1)
+        layer.addSublayer(spec)
 
         label.frame = bounds
         label.textAlignment = .center
@@ -199,6 +216,25 @@ final class BubbleView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Блик и тень вытягиваются вместе с каплей (направление движения + степень).
+    func setStretch(ux: CGFloat, uy: CGFloat, s: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if s < 0.01 {
+            glow.setAffineTransform(.identity)
+            shade.setAffineTransform(.identity)
+        } else {
+            let angle = atan2(uy, ux)
+            let toAxis = CGAffineTransform(rotationAngle: -angle)
+            let scale = CGAffineTransform(scaleX: 1 + s, y: 1 / (1 + s).squareRoot())
+            let back = CGAffineTransform(rotationAngle: angle)
+            let t = toAxis.concatenating(scale).concatenating(back)
+            glow.setAffineTransform(t)
+            shade.setAffineTransform(t)
+        }
+        CATransaction.commit()
     }
 
     func setText(_ text: String) {
@@ -256,6 +292,11 @@ private final class Bubble {
     let ph: CGFloat
     let t0: CGFloat
     var removedAt: CGFloat? = nil
+    var px: CGFloat = 0
+    var py: CGFloat = 0
+    var vx: CGFloat = 0
+    var vy: CGFloat = 0
+    var hasPrev = false
     let view: BubbleView
 
     init(group: BubbleGroup, r: CGFloat, hx: CGFloat, hy: CGFloat, t0: CGFloat) {
@@ -750,6 +791,10 @@ final class SendStageView: UIView {
         var all: [Bubble] = bubbles
         all.append(contentsOf: ghosts)
 
+        // Проход 1: желаемые положения и размеры.
+        var xs: [CGFloat] = []
+        var ys: [CGFloat] = []
+        var ks: [CGFloat] = []
         for b in all {
             let innerW = max(stage.width - 2 * b.r, 1)
             let innerH = max(stage.height - 2 * b.r, 1)
@@ -763,8 +808,8 @@ final class SendStageView: UIView {
             let wobY = wobY1 + wobY2
             let orbX = cos(t * 2 + b.ph) * o
             let orbY = sin(t * 2 + b.ph) * o
-            let x = (bx + wobX) * (1 - e) + sx * e + orbX
-            let y = (by + wobY) * (1 - e) + sy * e + orbY
+            xs.append((bx + wobX) * (1 - e) + sx * e + orbX)
+            ys.append((by + wobY) * (1 - e) + sy * e + orbY)
 
             let appear = stBack(stClamp((t - b.t0) / 0.6, 0, 1))
             let breathe = 1 + 0.08 * sin(t * 3.6 + b.ph)
@@ -772,16 +817,68 @@ final class SendStageView: UIView {
             if let removed = b.removedAt {
                 k *= 1 - stClamp((t - removed) / 0.3, 0, 1)
             }
-            let kk = max(k, 0)
+            ks.append(max(k, 0))
+        }
+
+        // «Липкость»: близкие капли тянутся друг к другу и красиво сливаются.
+        let cohesion = 1 - stSmooth(0, 0.2, e)
+        if all.count > 1 && cohesion > 0 {
+            for i in 0..<(all.count - 1) {
+                for j in (i + 1)..<all.count {
+                    let dx = xs[j] - xs[i]
+                    let dy = ys[j] - ys[i]
+                    let dist = (dx * dx + dy * dy).squareRoot()
+                    let reach = all[i].r * ks[i] + all[j].r * ks[j] + 46
+                    if dist < reach && dist > 0.5 {
+                        let f = 1 - dist / reach
+                        let move = f * f * 14 * cohesion
+                        let ux = dx / dist
+                        let uy = dy / dist
+                        xs[i] += ux * move
+                        ys[i] += uy * move
+                        xs[j] -= ux * move
+                        ys[j] -= uy * move
+                    }
+                }
+            }
+        }
+
+        // Проход 2: скорость → вытягивание капли, «желе» и отрисовка.
+        for (i, b) in all.enumerated() {
+            let x = xs[i]
+            let y = ys[i]
+            let kk = ks[i]
+
+            if b.hasPrev {
+                let nvx = (x - b.px) / d
+                let nvy = (y - b.py) / d
+                let m = min(1, d * 10)
+                b.vx += (nvx - b.vx) * m
+                b.vy += (nvy - b.vy) * m
+            }
+            b.px = x
+            b.py = y
+            b.hasPrev = true
+
+            let speed = (b.vx * b.vx + b.vy * b.vy).squareRoot()
+            var stretch = min(0.5, speed / 900)
+            if stretch < 0.03 { stretch = 0 }
+            let jelly: CGFloat = 0.04 + 0.10 * min(1, speed / 450)
 
             b.view.center = CGPoint(x: x, y: y)
             b.view.transform = CGAffineTransform(scaleX: kk, y: kk)
             b.view.rippleBox.alpha = 1 - e
             b.view.label.alpha = b.removedAt != nil ? 0 : max(0, 1 - e * 1.2)
             b.view.isUserInteractionEnabled = !busy && b.removedAt == nil
+            if speed > 1 {
+                b.view.setStretch(ux: b.vx / speed, uy: b.vy / speed, s: stretch)
+            } else {
+                b.view.setStretch(ux: 1, uy: 0, s: 0)
+            }
+
             let phaseA = t * 1.4 + b.ph * 1.7
             let phaseB = t * 0.95 + b.ph * 2.3
-            circles.append(GooCircle(x: x, y: y, r: b.r * kk, amp: 0.1 * b.r * kk, a: phaseA, b: phaseB))
+            circles.append(GooCircle(x: x, y: y, r: b.r * kk, amp: jelly * b.r * kk, a: phaseA, b: phaseB, vx: b.vx, vy: b.vy))
         }
 
         var remaining: [Bubble] = []

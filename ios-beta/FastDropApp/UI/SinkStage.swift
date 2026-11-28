@@ -36,6 +36,11 @@ private final class SinkBubble {
     var shown: CGFloat = 0
     var absorbAt: CGFloat? = nil
     var gone = false
+    var px: CGFloat = 0
+    var py: CGFloat = 0
+    var vx: CGFloat = 0
+    var vy: CGFloat = 0
+    var hasPrev = false
     let view: BubbleView
     let track = CAShapeLayer()
     let arc = CAShapeLayer()
@@ -328,6 +333,28 @@ final class SinkStageView: UIView {
             }
 
             let kk = max(k, 0.0001)
+
+            // Скорость → капля вытягивается по движению (разлёт, втягивание в дыру).
+            if b.hasPrev {
+                let nvx = (x - b.px) / d
+                let nvy = (y - b.py) / d
+                let m = min(1, d * 10)
+                b.vx += (nvx - b.vx) * m
+                b.vy += (nvy - b.vy) * m
+            }
+            b.px = x
+            b.py = y
+            b.hasPrev = true
+            let speed = (b.vx * b.vx + b.vy * b.vy).squareRoot()
+            var stretch = min(0.5, speed / 900)
+            if stretch < 0.03 { stretch = 0 }
+            let jelly: CGFloat = 0.04 + 0.10 * min(1, speed / 450)
+            if speed > 1 {
+                b.view.setStretch(ux: b.vx / speed, uy: b.vy / speed, s: stretch)
+            } else {
+                b.view.setStretch(ux: 1, uy: 0, s: 0)
+            }
+
             b.view.center = CGPoint(x: x, y: y)
             b.view.transform = CGAffineTransform(scaleX: kk, y: kk)
             b.view.label.alpha = labelAlpha
@@ -337,7 +364,7 @@ final class SinkStageView: UIView {
 
             let phaseA = t * 1.4 + b.ph * 1.7
             let phaseB = t * 0.95 + b.ph * 2.3
-            circles.append(GooCircle(x: x, y: y, r: b.r * kk, amp: 0.09 * b.r * kk, a: phaseA, b: phaseB))
+            circles.append(GooCircle(x: x, y: y, r: b.r * kk, amp: jelly * b.r * kk, a: phaseA, b: phaseB, vx: b.vx, vy: b.vy))
         }
 
         // Сама дыра — тоже «капля»: к ней тянутся перемычки от втягиваемых пузырьков.
