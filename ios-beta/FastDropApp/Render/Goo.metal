@@ -29,12 +29,13 @@ vertex GooOut gooVertex(uint vid [[vertex_id]]) {
     return o;
 }
 
-// На каждый круг два float4: (x, y, r, амплитуда) и (cosA, sinA, cosB, sinB).
+// На каждый круг три float4: (x, y, r, амплитуда), (cosA, sinA, cosB, sinB), (ux, uy, вытягивание, 0).
 inline float gooField(float2 p, constant float4 *c, int n, float k) {
     float d = 100000.0;
     for (int i = 0; i < n; i++) {
-        float4 a = c[2 * i];
-        float4 w = c[2 * i + 1];
+        float4 a = c[3 * i];
+        float4 w = c[3 * i + 1];
+        float4 m = c[3 * i + 2];
         float r = a.z;
         if (r < 0.5) { continue; }
         float2 q = p - a.xy;
@@ -45,7 +46,17 @@ inline float gooField(float2 p, constant float4 *c, int n, float k) {
         float s3 = v.y * (3.0 - 4.0 * v.y * v.y);
         float c3 = v.x * (4.0 * v.x * v.x - 3.0);
         float wob = a.w * (0.6 * (s2 * w.x + c2 * w.y) + 0.4 * (s3 * w.z + c3 * w.w));
-        float di = len - (r + wob);
+        float rr = r + wob;
+        float di = len - rr;
+        if (m.z > 0.001) {
+            // Капля вытягивается по направлению движения (объём сохраняется).
+            float ax = rr * (1.0 + m.z);
+            float by = rr / sqrt(1.0 + m.z);
+            float qa = dot(q, m.xy);
+            float qp = dot(q, float2(-m.y, m.x));
+            float ee = length(float2(qa / ax, qp / by));
+            di = (ee - 1.0) * by;
+        }
         float h = max(k - fabs(d - di), 0.0) / k;
         d = min(d, di) - h * h * k * 0.25;
     }

@@ -10,9 +10,14 @@ struct GooCircle {
     var sinA: Float
     var cosB: Float
     var sinB: Float
+    var ux: Float
+    var uy: Float
+    var stretch: Float
 
-    /// amp — амплитуда «дыхания» формы (в пунктах), a и b — фазы двух гармоник.
-    init(x: CGFloat, y: CGFloat, r: CGFloat, amp: CGFloat = 0, a: CGFloat = 0, b: CGFloat = 0) {
+    /// amp — амплитуда «дыхания» формы (в пунктах), a и b — фазы двух гармоник,
+    /// vx/vy — скорость (пт/с): капля вытягивается вдоль движения.
+    init(x: CGFloat, y: CGFloat, r: CGFloat, amp: CGFloat = 0, a: CGFloat = 0, b: CGFloat = 0,
+         vx: CGFloat = 0, vy: CGFloat = 0) {
         self.x = Float(x)
         self.y = Float(y)
         self.r = Float(r)
@@ -21,6 +26,18 @@ struct GooCircle {
         self.sinA = Float(sin(a))
         self.cosB = Float(cos(b))
         self.sinB = Float(sin(b))
+
+        let speed = (vx * vx + vy * vy).squareRoot()
+        var s = min(0.5, speed / 900)
+        if s < 0.03 { s = 0 }
+        self.stretch = Float(s)
+        if speed > 0.5 {
+            self.ux = Float(vx / speed)
+            self.uy = Float(vy / speed)
+        } else {
+            self.ux = 1
+            self.uy = 0
+        }
     }
 }
 
@@ -46,7 +63,7 @@ final class GooRenderer: NSObject, MTKViewDelegate {
     var bodyAlpha: Float = 0.36
     var rimAlpha: Float = 0.62
     var glowAlpha: Float = 0.2
-    var smoothing: Float = 30
+    var smoothing: Float = 34
 
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
@@ -97,8 +114,10 @@ final class GooRenderer: NSObject, MTKViewDelegate {
         for c in list.prefix(48) {
             packed.append(SIMD4<Float>(c.x, c.y, c.r, c.amp))
             packed.append(SIMD4<Float>(c.cosA, c.sinA, c.cosB, c.sinB))
+            packed.append(SIMD4<Float>(c.ux, c.uy, c.stretch, 0))
         }
         if packed.isEmpty {
+            packed.append(SIMD4<Float>(0, 0, 0, 0))
             packed.append(SIMD4<Float>(0, 0, 0, 0))
             packed.append(SIMD4<Float>(0, 0, 0, 0))
         }
