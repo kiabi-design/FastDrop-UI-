@@ -1,0 +1,133 @@
+import SwiftUI
+import MetalKit
+
+struct GooCircle {
+    var x: Float
+    var y: Float
+    var r: Float
+
+    init(x: CGFloat, y: CGFloat, r: CGFloat) {
+        self.x = Float(x)
+        self.y = Float(y)
+        self.r = Float(r)
+    }
+}
+
+struct GooUniforms {
+    var color: SIMD4<Float>
+    var width: Float
+    var height: Float
+    var count: Float
+    var k: Float
+    var glowAlpha: Float
+    var glowBlur: Float
+    var glowShift: Float
+    var pad: Float
+}
+
+/// Рисует «жидкие» круги в прозрачный MTKView.
+/// manual = true: кадр рисуется по `setNeedsDisplay()` (кадрами управляет владелец).
+/// manual = false: MTKView сам рисует 60 к/с, круги берутся из `provider`.
+final class GooRenderer: NSObject, MTKViewDelegate {
+    var circles: [GooCircle] = []
+    var provider: ((CFTimeInterval, CGSize) -> [GooCircle])?
+    var color = SIMD4<Float>(0.1882, 0.8196, 0.3451, 1)
+    var glowAlpha: Float = 0.45
+    var smoothing: Float = 14
+
+    private var queue: MTLCommandQueue?
+    private var pipeline: MTLRenderPipelineState?
+
+    func attach(to view: MTKView, manual: Bool) {
+        view.colorPixelFormat = .bgra8Unorm
+        view.framebufferOnly = true
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        view.contentScaleFactor = 2.0
+        view.preferredFramesPerSecond = 60
+        view.isUserInteractionEnabled = false
+        view.isPaused = manual
+        view.enableSetNeedsDisplay = manual
+        view.delegate = self
+
+        guard let device = view.device,
+              let queue = device.makeCommandQueue(),
+              let library = device.makeDefaultLibrary(),
+              let vertex = library.makeFunction(name: "gooVertex"),
+              let fragment = library.makeFunction(name: "gooFragment") else { return }
+
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vertex
+        desc.fragmentFunction = fragment
+        desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        self.pipeline = try? device.makeRenderPipelineState(descriptor: desc)
+        self.queue = queue
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let pipeline, let queue,
+              view.bounds.width > 1, view.bounds.height > 1,
+              let drawable = view.currentDrawable,
+              let pass = view.currentRenderPassDescriptor,
+              let cmd = queue.makeCommandBuffer(),
+              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { return }
+
+        var list: [GooCircle] = circles
+        if let provider {
+            list = provider(CACurrentMediaTime(), view.bounds.size)
+        }
+
+        var packed: [SIMD4<Float>] = []
+        for c in list.prefix(48) {
+            packed.append(SIMD4<Float>(c.x, c.y, c.r, 0))
+        }
+        if packed.isEmpty { packed.append(SIMD4<Float>(0, 0, 0, 0)) }
+
+        var uniforms = GooUniforms(
+            color: color,
+            width: Float(view.bounds.width),
+            height: Float(view.bounds.height),
+            count: Float(list.prefix(48).count),
+            k: smoothing,
+            glowAlpha: glowAlpha,
+            glowBlur: 16,
+            glowShift: 6,
+            pad: 0
+        )
+
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&uniforms, length: MemoryLayout<GooUniforms>.stride, index: 0)
+        packed.withUnsafeBytes { raw in
+            enc.setFragmentBytes(raw.baseAddress!, length: raw.count, index: 1)
+        }
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
+        cmd.present(drawable)
+        cmd.commit()
+    }
+}
+
+/// SwiftUI-обёртка: сама анимируется, круги приходят из `provider(время, размер)`.
+struct GooView: UIViewRepresentable {
+    let provider: (CFTimeInterval, CGSize) -> [GooCircle]
+    var glowAlpha: Float = 0.55
+    var active: Bool = true
+
+    func makeCoordinator() -> GooRenderer { GooRenderer() }
+
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+        context.coordinator.attach(to: view, manual: false)
+        return view
+    }
+
+    func updateUIView(_ view: MTKView, context: Context) {
+        let renderer = context.coordinator
+        renderer.provider = provider
+        renderer.glowAlpha = glowAlpha
+        view.isPaused = !active
+    }
+}

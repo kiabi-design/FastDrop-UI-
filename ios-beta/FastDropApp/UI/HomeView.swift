@@ -1,28 +1,99 @@
 import SwiftUI
 import UIKit
 
+private struct StageRectKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = nextValue()
+    }
+}
+
+/// Контейнер, который гаснет, когда пользователь тянет кнопку отправки к центру.
+private struct FadeContainer<Content: View>: View {
+    @ObservedObject var bridge: StageBridge
+    let content: Content
+
+    init(bridge: StageBridge, @ViewBuilder content: () -> Content) {
+        self.bridge = bridge
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .opacity(Double(1 - bridge.fade))
+            .allowsHitTesting(bridge.fade < 0.09)
+    }
+}
+
+private struct BlinkDot: View {
+    let color: Color
+    @State private var on = false
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .opacity(on ? 1 : 0.35)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { on = true }
+            }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.isWhite) private var isWhite
+    @StateObject private var bridge = StageBridge()
+    @State private var stageRect: CGRect = .zero
+    @State private var tip: String?
+    @State private var tipTask: Task<Void, Never>?
+
+    private var ipValid: Bool { return IPCheck.isValidIPv4(model.ipText) }
 
     var body: some View {
         let p = GlassPalette(isWhite: isWhite)
+        let groupList = BubbleGrouping.groups(from: model.queue)
 
         LiquidBackground(active: model.screens.isEmpty && model.drawerT < 0.999) {
-            ScrollView {
-                VStack(spacing: 0) {
-                    topBar(p)
-                    Spacer().frame(height: 18)
-                    hero
-                    Spacer().frame(height: 18)
-                    peersSection(p)
-                    inputSection(p)
-                    queueSection(p)
-                    sendBar
-                    busySection
-                    statusSection(p)
+            ZStack {
+                FadeContainer(bridge: bridge) {
+                    scrollColumn(p, groupList)
                 }
-                .padding(EdgeInsets(top: 8, leading: 16, bottom: 32, trailing: 16))
+                SendStage(
+                    groups: groupList,
+                    stageRect: stageRect,
+                    hasFiles: !model.queue.isEmpty,
+                    ipValid: ipValid,
+                    isWhite: isWhite,
+                    windowOpen: model.transferScreenOpen,
+                    bridge: bridge,
+                    onTrigger: { model.startSendingQueue() },
+                    onTip: { text in showTip(text) },
+                    onRemove: { keys in removeGroups(keys) },
+                    onToast: { text in model.toast(text, seconds: 2) }
+                )
+                .ignoresSafeArea()
+            }
+        }
+        .onPreferenceChange(StageRectKey.self) { rect in
+            stageRect = rect
+        }
+    }
+
+    // MARK: Колонка интерфейса
+
+    private func scrollColumn(_ p: GlassPalette, _ groupList: [BubbleGroup]) -> some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(spacing: 12) {
+                    topBar(p)
+                    hero
+                    stagePlaceholder(p, groupList)
+                    recipientCard(p)
+                }
+                .padding(EdgeInsets(top: 8, leading: 16, bottom: 184, trailing: 16))
+                .frame(minHeight: geo.size.height)
             }
             .scrollDismissesKeyboard(.interactively)
             .contentShape(Rectangle())
@@ -33,97 +104,16 @@ struct HomeView: View {
         }
     }
 
-    // MARK: Секции
-
     private var hero: some View {
-        ReceiveHeroView(
+        CompactReceiveCard(
             deviceName: model.myName,
             ips: model.myIps,
             state: model.receiveState,
             icon: model.myIcon,
             onTap: { model.toggleReceive() },
-            onCopyIp: { model.copyIp($0) }
+            onCopyIp: { ip in model.copyIp(ip) }
         )
     }
-
-    @ViewBuilder
-    private func peersSection(_ p: GlassPalette) -> some View {
-        if !model.peers.isEmpty {
-            peersCard(p)
-            Spacer().frame(height: 16)
-        }
-    }
-
-    @ViewBuilder
-    private func inputSection(_ p: GlassPalette) -> some View {
-        GlassTextField(
-            text: $model.ipText,
-            label: "IP получателя",
-            hint: Config.defaultIP,
-            keyboard: .decimalPad,
-            mono: true,
-            suffix: AnyView(ipSuffix(p)),
-            onSubmit: { hideKeyboard() }
-        )
-        Spacer().frame(height: 10)
-        HStack(spacing: 8) {
-            GlassChip(label: ".") { model.ipText += "." }
-            GlassChip(label: Config.defaultIP) { model.ipText = Config.defaultIP }
-            GlassChip(label: "192.168.1.") { model.ipText = "192.168.1." }
-            Spacer(minLength: 0)
-        }
-        Spacer().frame(height: 18)
-    }
-
-    @ViewBuilder
-    private func queueSection(_ p: GlassPalette) -> some View {
-        if !model.queue.isEmpty {
-            queueCard(p)
-            Spacer().frame(height: 16)
-        }
-    }
-
-    private var sendBar: some View {
-        SendMorphBar(
-            expanded: model.menuOpen && !model.busy,
-            enabled: !model.busy,
-            active: model.isTransferring,
-            label: model.queue.isEmpty ? "Отправить" : "Отправить (\(model.queue.count))",
-            icon: "arrow.up",
-            items: [
-                MorphMenuItem(label: "Вставить", icon: "doc.on.clipboard") { model.menuAction { model.enqueueClipboard() } },
-                MorphMenuItem(label: "Текст", icon: "text.alignleft") { model.menuAction { model.openComposer() } },
-                MorphMenuItem(label: "Файл", icon: "doc.fill") { model.menuAction { model.openImporter(.files) } },
-                MorphMenuItem(label: "Папка", icon: "folder.fill") { model.menuAction { model.openImporter(.folder) } },
-            ],
-            onPressed: { model.startSendingQueue() },
-            onClose: { model.menuOpen = false }
-        )
-    }
-
-    @ViewBuilder
-    private var busySection: some View {
-        if model.busy {
-            Spacer().frame(height: 12)
-            HStack(spacing: 10) {
-                GlassButton(label: "Экран передачи", icon: "arrow.up.left.and.arrow.down.right") {
-                    model.openTransferScreen(isSender: model.isTransferring)
-                }
-                GlassButton(label: "Отмена", icon: "xmark", danger: true) { model.cancelTransfer() }
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    @ViewBuilder
-    private func statusSection(_ p: GlassPalette) -> some View {
-        if model.showStatusCard {
-            Spacer().frame(height: 18)
-            statusCard(p)
-        }
-    }
-
-    // MARK: Верхняя панель
 
     private func topBar(_ p: GlassPalette) -> some View {
         HStack(spacing: 0) {
@@ -144,7 +134,206 @@ struct HomeView: View {
         }
     }
 
-    // MARK: Поле IP
+    // MARK: Сцена с пузырьками (сами пузырьки рисует SendStage поверх)
+
+    private func stagePlaceholder(_ p: GlassPalette, _ groupList: [BubbleGroup]) -> some View {
+        ZStack {
+            Color.clear
+            stageContent(p, groupList)
+            tipLayer(p)
+            menuLayer
+        }
+        .frame(minHeight: 120, maxHeight: .infinity)
+        .background(
+            GeometryReader { g in
+                Color.clear.preference(key: StageRectKey.self, value: g.frame(in: .global))
+            }
+        )
+        .animation(.easeOut(duration: 0.22), value: model.menuOpen)
+    }
+
+    @ViewBuilder
+    private func stageContent(_ p: GlassPalette, _ groupList: [BubbleGroup]) -> some View {
+        if groupList.isEmpty {
+            emptyState(p)
+        } else {
+            bottomRow(p, groupList)
+        }
+    }
+
+    private func emptyState(_ p: GlassPalette) -> some View {
+        Button {
+            model.openSendMenu()
+        } label: {
+            VStack(spacing: 10) {
+                GlassCard(radius: 999, padding: .all(0), tint: p.accent) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 34, weight: .light))
+                        .foregroundColor(p.accent)
+                        .frame(width: 84, height: 84)
+                }
+                Text("Выбрать файл")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(p.fg)
+                Text("или перетащите их сюда")
+                    .font(.system(size: 13))
+                    .foregroundColor(p.subtle)
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .opacity(model.menuOpen ? 0 : 1)
+    }
+
+    private func bottomRow(_ p: GlassPalette, _ groupList: [BubbleGroup]) -> some View {
+        var picks = 0
+        for g in groupList {
+            picks += g.key == "more" ? g.keys.count : 1
+        }
+        var bytes = 0
+        for item in model.queue { bytes += item.sizeBytes }
+        let word = BubbleGrouping.plural(picks, "элемент", "элемента", "элементов")
+
+        return VStack {
+            Spacer()
+            HStack {
+                GlassCard(radius: 999, padding: .sym(h: 15, v: 9)) {
+                    Text("\(picks) \(word) · \(Fmt.sizeHistory(bytes))")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(p.fg)
+                }
+                Spacer()
+                GlassIconButton(icon: "plus", size: 44) { model.openSendMenu() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tipLayer(_ p: GlassPalette) -> some View {
+        if let tip {
+            VStack {
+                GlassCard(radius: 999, padding: .sym(h: 15, v: 9)) {
+                    Text(tip)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundColor(p.fg)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+                Spacer()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var menuLayer: some View {
+        if model.menuOpen && !model.busy {
+            AddMenuPanel()
+        }
+    }
+
+    private func showTip(_ text: String) {
+        withAnimation(.easeOut(duration: 0.25)) { tip = text }
+        tipTask?.cancel()
+        tipTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.25)) { tip = nil }
+            }
+        }
+    }
+
+    private func removeGroups(_ keys: [String]) {
+        if model.busy { return }
+        let set = Set(keys)
+        model.queue.removeAll { set.contains(BubbleGrouping.key(for: $0)) }
+    }
+
+    // MARK: Получатель
+
+    private func recipientCard(_ p: GlassPalette) -> some View {
+        let trimmed = model.ipText.trimmingCharacters(in: .whitespaces)
+        let showBad = !trimmed.isEmpty && !ipValid
+
+        return GlassCard(radius: 30, padding: .all(16)) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    GlassLabel("ПОЛУЧАТЕЛЬ")
+                    Spacer()
+                    BlinkDot(color: ipValid ? p.accent : p.subtle)
+                    Text(ipValid ? "Готов" : "Укажите IP")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(ipValid ? p.accent : p.subtle)
+                }
+                peersRow(p)
+                GlassTextField(
+                    text: $model.ipText,
+                    hint: "192.168.0.14",
+                    keyboard: .decimalPad,
+                    mono: true,
+                    suffix: AnyView(ipSuffix(p)),
+                    onSubmit: { hideKeyboard() }
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(p.danger, lineWidth: 1.5)
+                        .opacity(showBad ? 1 : 0)
+                )
+                quickChips
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func peersRow(_ p: GlassPalette) -> some View {
+        if !model.peers.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(model.peers) { peer in
+                        peerChip(peer, p)
+                    }
+                }
+                .padding(2)
+            }
+        }
+    }
+
+    private func peerChip(_ peer: DiscoveredPeer, _ p: GlassPalette) -> some View {
+        let selected = model.ipText.trimmingCharacters(in: .whitespaces) == peer.ip
+        let fill: Color = selected ? p.accent.opacity(0.25) : p.fg.opacity(0.08)
+        let edge: Color = selected ? p.accent : Color.clear
+
+        return Button {
+            model.ipText = peer.ip
+            Haptics.selection()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: Fmt.symbol(forOS: peer.os))
+                    .font(.system(size: 20))
+                    .foregroundColor(selected ? p.accent : p.fg)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(peer.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundColor(p.fg)
+                    Text(peer.ip)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(p.subtle)
+                }
+            }
+            .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 14))
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().stroke(edge, lineWidth: 1.5))
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private var quickChips: some View {
+        HStack(spacing: 8) {
+            GlassChip(label: ".") { model.ipText += "." }
+            GlassChip(label: Config.defaultIP) { model.ipText = Config.defaultIP }
+            GlassChip(label: "192.168.1.") { model.ipText = "192.168.1." }
+            Spacer(minLength: 0)
+        }
+    }
 
     private func ipSuffix(_ p: GlassPalette) -> some View {
         HStack(spacing: 0) {
@@ -164,167 +353,52 @@ struct HomeView: View {
             }
         }
     }
+}
 
-    // MARK: Найденные устройства
+// MARK: - Меню «Выбрать файл»
 
-    private func peersCard(_ p: GlassPalette) -> some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 0) {
-                GlassLabel("НАЙДЕНЫ")
-                Spacer().frame(height: 6)
-                ForEach(model.peers) { peer in
-                    let selected = model.ipText.trimmingCharacters(in: .whitespaces) == peer.ip
-                    Button {
-                        model.ipText = peer.ip
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: Fmt.symbol(forOS: peer.os))
-                                .font(.system(size: 20))
-                                .foregroundColor(selected ? p.accent : p.fg)
-                                .frame(width: 26)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(peer.name)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(p.fg)
-                                Text(peer.ip)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundColor(p.subtle)
-                            }
-                            Spacer(minLength: 0)
-                            if selected {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 20))
-                                    .foregroundColor(p.accent)
-                            }
-                        }
-                        .padding(.vertical, 8)
+private struct AddMenuPanel: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.isWhite) private var isWhite
+
+    var body: some View {
+        let p = GlassPalette(isWhite: isWhite)
+        GlassCard(radius: 999, padding: .all(6)) {
+            HStack(spacing: 0) {
+                item("doc.on.clipboard", "Вставить", p) { model.enqueueClipboard() }
+                item("text.alignleft", "Текст", p) { model.openComposer() }
+                item("doc.fill", "Файл", p) { model.openImporter(.files) }
+                item("folder.fill", "Папка", p) { model.openImporter(.folder) }
+                Button {
+                    Haptics.selection()
+                    model.menuOpen = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(p.subtle)
+                        .frame(width: 46, height: 64)
                         .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
                 }
+                .buttonStyle(.plain)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 4)
+        .transition(.scale(scale: 0.85).combined(with: .opacity))
     }
 
-    // MARK: Очередь
-
-    private func queueCard(_ p: GlassPalette) -> some View {
-        var addAction: (() -> Void)? = nil
-        if !model.busy { addAction = { model.openSendMenu() } }
-        return GlassCard {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    GlassLabel("ВЫБРАНО (\(model.queue.count))")
-                    Spacer()
-                    GlassChip(label: "Добавить", icon: "plus", action: addAction)
-                    if !model.busy {
-                        Spacer().frame(width: 8)
-                        GlassChip(label: "Очистить") { model.clearQueue() }
-                    }
-                }
-                Spacer().frame(height: 8)
-                ForEach(Array(model.queue.enumerated()), id: \.element.id) { index, item in
-                    HStack(spacing: 12) {
-                        Image(systemName: item.isText ? "text.alignleft" : (item.relativeName.contains("/") ? "folder.fill" : "doc.fill"))
-                            .font(.system(size: 18))
-                            .foregroundColor(p.accent)
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(item.displayName)
-                                .font(.system(size: 14, weight: .semibold))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .foregroundColor(p.fg)
-                            Text(Fmt.size(item.sizeBytes))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(p.subtle)
-                        }
-                        Spacer(minLength: 0)
-                        if !model.busy {
-                            Button { model.removeQueued(at: index) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(p.subtle)
-                                    .frame(width: 36, height: 36)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
+    private func item(_ icon: String, _ label: String, _ p: GlassPalette, _ action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.selection()
+            model.menuAction(action)
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 20))
+                Text(label).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundColor(p.fg)
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .contentShape(Rectangle())
         }
-    }
-
-    // MARK: Карточка статуса
-
-    private func statusCard(_ p: GlassPalette) -> some View {
-        let isError = model.status.hasPrefix("Ошибка")
-        let card = GlassCard(padding: .all(20)) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(String(format: "%.1f МБ/с", model.speedMBps))
-                        .font(.system(size: 24, weight: .bold))
-                        .tracking(-0.5)
-                        .foregroundColor(p.accent)
-                    Spacer()
-                    Text(model.etaText)
-                        .font(.system(size: 16, design: .monospaced))
-                        .foregroundColor(p.subtle)
-                    if !model.busy {
-                        Button { model.dismissStatusCard() } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(p.subtle)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Spacer().frame(height: 14)
-                GlassProgressBar(value: model.progress, color: isError ? p.danger : nil, animating: model.busy)
-                    .animation(.easeOut(duration: 0.18), value: model.progress)
-                Spacer().frame(height: 10)
-                HStack {
-                    Text(String(format: "%.1f%%", model.progress * 100))
-                        .font(.system(size: 12))
-                        .foregroundColor(p.fg)
-                    Spacer()
-                    Text("\(Fmt.size(model.transferredBytes)) / \(Fmt.size(model.totalBytes))")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(p.subtle)
-                }
-                if !model.currentFileName.isEmpty {
-                    Spacer().frame(height: 8)
-                    Text(model.currentFileName)
-                        .font(.system(size: 12))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .foregroundColor(p.subtle)
-                }
-                Spacer().frame(height: 8)
-                Text(model.status)
-                    .font(.system(size: 12))
-                    .foregroundColor(isError ? p.danger : p.fg)
-                if !model.busy, model.stats.avg != nil, !isError {
-                    Spacer().frame(height: 8)
-                    Text(model.statsLine())
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(p.subtle)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-
-        return Group {
-            if model.busy {
-                Button { model.openTransferScreen(isSender: model.isTransferring) } label: { card }
-                    .buttonStyle(PressableStyle(scale: 0.985))
-            } else {
-                card
-            }
-        }
+        .buttonStyle(.plain)
     }
 }

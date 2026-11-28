@@ -18,7 +18,7 @@ struct RootView: View {
             ForEach(model.screens) { screen in
                 screenView(screen)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.move(edge: .trailing))
+                    .transition(transition(for: screen))
             }
 
             if model.dropHover { DropOverlay() }
@@ -61,9 +61,22 @@ struct RootView: View {
     @ViewBuilder
     private func screenView(_ screen: Screen) -> some View {
         switch screen {
-        case .transfer(let isSender): TransferView(isSender: isSender)
+        case .transfer(let isSender): TransferWindow(isSender: isSender)
         case .history: HistoryView()
         case .incomingText(let message): IncomingTextView(message: message)
+        }
+    }
+
+    /// Окно передачи появляется плавно (при отправке — после того, как «капля» долетела до центра).
+    private func transition(for screen: Screen) -> AnyTransition {
+        switch screen {
+        case .transfer(let isSender):
+            let delay: Double = isSender ? 0.52 : 0
+            let appear = AnyTransition.opacity.animation(.easeInOut(duration: 0.45).delay(delay))
+            let leave = AnyTransition.opacity.animation(.easeInOut(duration: 0.3))
+            return AnyTransition.asymmetric(insertion: appear, removal: leave)
+        default:
+            return AnyTransition.move(edge: .trailing)
         }
     }
 }
@@ -98,7 +111,11 @@ private struct DrawerStack: View {
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         if dragIsHorizontal == nil {
-                            dragIsHorizontal = abs(value.translation.width) > abs(value.translation.height)
+                            // Открывать панель можно только свайпом от левого края:
+                            // остальная область занята пузырьками и кнопкой отправки.
+                            let horizontal = abs(value.translation.width) > abs(value.translation.height)
+                            let fromEdge = value.startLocation.x < 28 || model.drawerT > 0
+                            dragIsHorizontal = horizontal && fromEdge
                             if dragIsHorizontal == true {
                                 dragStart = model.drawerT
                                 hideKeyboard()

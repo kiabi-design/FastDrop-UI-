@@ -1,0 +1,832 @@
+import SwiftUI
+import UIKit
+import MetalKit
+
+// MARK: - Группы: один пузырь = один выбор (файл, папка или текст)
+
+struct BubbleGroup: Equatable {
+    var key: String
+    var keys: [String]
+    var name: String
+    var bytes: Int
+    var count: Int
+    var emoji: String
+}
+
+enum BubbleGrouping {
+    static let maxBubbles = 12
+
+    static func key(for item: OutgoingItem) -> String {
+        if let slash = item.relativeName.firstIndex(of: "/") {
+            return "dir:" + String(item.relativeName[item.relativeName.startIndex..<slash])
+        }
+        return "item:" + item.id.uuidString
+    }
+
+    static func groups(from queue: [OutgoingItem]) -> [BubbleGroup] {
+        var order: [String] = []
+        var map: [String: BubbleGroup] = [:]
+        for item in queue {
+            let k = key(for: item)
+            if var g = map[k] {
+                g.bytes += item.sizeBytes
+                g.count += 1
+                map[k] = g
+            } else {
+                order.append(k)
+                let isDir = k.hasPrefix("dir:")
+                let name = isDir ? String(k.dropFirst(4)) : item.displayName
+                var emoji = "📄"
+                if isDir {
+                    emoji = "📁"
+                } else if item.isText {
+                    emoji = "📝"
+                } else {
+                    emoji = emojiFor(name)
+                }
+                map[k] = BubbleGroup(key: k, keys: [k], name: name, bytes: item.sizeBytes, count: 1, emoji: emoji)
+            }
+        }
+
+        var list: [BubbleGroup] = []
+        for k in order {
+            if let g = map[k] { list.append(g) }
+        }
+        if list.count <= maxBubbles { return list }
+
+        let head = Array(list.prefix(maxBubbles - 1))
+        let tail = Array(list.dropFirst(maxBubbles - 1))
+        var more = BubbleGroup(key: "more", keys: [], name: "Ещё", bytes: 0, count: 0, emoji: "+\(tail.count)")
+        for g in tail {
+            more.keys.append(contentsOf: g.keys)
+            more.bytes += g.bytes
+            more.count += g.count
+        }
+        return head + [more]
+    }
+
+    private static func emojiFor(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "heic", "jpg", "jpeg", "png", "gif", "webp", "tiff", "bmp": return "🖼"
+        case "mov", "mp4", "mkv", "avi", "m4v", "webm": return "🎬"
+        case "flac", "mp3", "wav", "m4a", "aac", "ogg": return "🎵"
+        case "zip", "rar", "7z", "tar", "gz", "dmg", "ipa": return "📦"
+        case "txt", "md", "rtf": return "📝"
+        case "key", "ppt", "pptx", "xls", "xlsx", "numbers", "csv": return "📊"
+        default: return "📄"
+        }
+    }
+
+    static func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let m10 = n % 10
+        let m100 = n % 100
+        if m10 == 1 && m100 != 11 { return one }
+        if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) { return few }
+        return many
+    }
+}
+
+enum IPCheck {
+    static func isValidIPv4(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count != 4 { return false }
+        for part in parts {
+            if part.isEmpty || part.count > 3 { return false }
+            for ch in part {
+                if ch < "0" || ch > "9" { return false }
+            }
+            guard let n = Int(part), n <= 255 else { return false }
+        }
+        return true
+    }
+}
+
+/// Прозрачность основного интерфейса меняется по мере протягивания кнопки отправки.
+final class StageBridge: ObservableObject {
+    @Published var fade: CGFloat = 0
+}
+
+// MARK: - Математика (как в JS-концепте)
+
+private func stClamp(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
+    return min(b, max(a, v))
+}
+
+private func stSmooth(_ a: CGFloat, _ b: CGFloat, _ x: CGFloat) -> CGFloat {
+    let t = stClamp((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+}
+
+private func stBack(_ x: CGFloat) -> CGFloat {
+    let c: CGFloat = 1.70158
+    let u = x - 1
+    return 1 + (c + 1) * u * u * u + c * u * u
+}
+
+private let stageAccent = UIColor(red: 0.1882, green: 0.8196, blue: 0.3451, alpha: 1)
+
+// MARK: - Пузырь
+
+@MainActor
+final class BubbleView: UIView {
+    let rippleBox = UIView()
+    let label = UILabel()
+    var onTap: (() -> Void)?
+    var onLong: (() -> Void)?
+    private let radius: CGFloat
+    private let ring = UIView()
+    private let glow = CAGradientLayer()
+
+    init(radius: CGFloat, text: String) {
+        self.radius = radius
+        super.init(frame: CGRect(x: 0, y: 0, width: radius * 2, height: radius * 2))
+        backgroundColor = .clear
+
+        rippleBox.frame = bounds
+        rippleBox.isUserInteractionEnabled = false
+        addSubview(rippleBox)
+
+        ring.frame = bounds
+        ring.isUserInteractionEnabled = false
+        ring.layer.cornerRadius = radius
+        ring.layer.borderWidth = 2
+        ring.layer.borderColor = stageAccent.cgColor
+        rippleBox.addSubview(ring)
+
+        glow.frame = bounds
+        glow.type = .radial
+        glow.colors = [UIColor(white: 1, alpha: 0.65).cgColor, UIColor(white: 1, alpha: 0).cgColor]
+        glow.startPoint = CGPoint(x: 0.35, y: 0.30)
+        glow.endPoint = CGPoint(x: 0.942, y: 0.892)
+        glow.cornerRadius = radius
+        layer.addSublayer(glow)
+
+        label.frame = bounds
+        label.textAlignment = .center
+        label.isUserInteractionEnabled = false
+        addSubview(label)
+        setText(text)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
+        let long = UILongPressGestureRecognizer(target: self, action: #selector(handleLong(_:)))
+        long.minimumPressDuration = 0.6
+        addGestureRecognizer(long)
+
+        startRipple(on: ring.layer, duration: 1.8)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setText(_ text: String) {
+        if text.hasPrefix("+") {
+            label.font = UIFont.systemFont(ofSize: radius * 0.62, weight: .bold)
+            label.textColor = .white
+        } else {
+            label.font = UIFont.systemFont(ofSize: radius * 0.9)
+        }
+        label.text = text
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let dx = point.x - bounds.midX
+        let dy = point.y - bounds.midY
+        return (dx * dx + dy * dy).squareRoot() <= radius
+    }
+
+    @objc private func handleTap() {
+        onTap?()
+    }
+
+    @objc private func handleLong(_ g: UILongPressGestureRecognizer) {
+        if g.state == .began { onLong?() }
+    }
+}
+
+@MainActor
+private func startRipple(on layer: CALayer, duration: CFTimeInterval) {
+    let scale = CABasicAnimation(keyPath: "transform.scale")
+    scale.fromValue = 1.05
+    scale.toValue = 1.75
+    let fade = CABasicAnimation(keyPath: "opacity")
+    fade.fromValue = 0.55
+    fade.toValue = 0.0
+    let group = CAAnimationGroup()
+    group.animations = [scale, fade]
+    group.duration = duration
+    group.repeatCount = .infinity
+    group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    group.timeOffset = Double.random(in: 0..<duration)
+    layer.add(group, forKey: "ripple")
+}
+
+@MainActor
+private final class Bubble {
+    let key: String
+    var keys: [String]
+    var name: String
+    var bytes: Int
+    var count: Int
+    let r: CGFloat
+    let hx: CGFloat
+    let hy: CGFloat
+    let ph: CGFloat
+    let t0: CGFloat
+    var removedAt: CGFloat? = nil
+    let view: BubbleView
+
+    init(group: BubbleGroup, r: CGFloat, hx: CGFloat, hy: CGFloat, t0: CGFloat) {
+        self.key = group.key
+        self.keys = group.keys
+        self.name = group.name
+        self.bytes = group.bytes
+        self.count = group.count
+        self.r = r
+        self.hx = hx
+        self.hy = hy
+        self.ph = CGFloat.random(in: 0..<6.28)
+        self.t0 = t0
+        self.view = BubbleView(radius: r, text: group.emoji)
+    }
+}
+
+@MainActor
+private final class DisplayLinkProxy: NSObject {
+    weak var target: SendStageView?
+
+    init(_ target: SendStageView) {
+        self.target = target
+    }
+
+    @objc func fire() {
+        target?.tick()
+    }
+}
+
+// MARK: - Сцена: пузырьки + кнопка «потяни к центру»
+
+@MainActor
+final class SendStageView: UIView {
+    var onTrigger: (() -> Void)?
+    var onTip: ((String) -> Void)?
+    var onRemove: (([String]) -> Void)?
+    var onToast: ((String) -> Void)?
+    weak var bridge: StageBridge?
+
+    var globalStageRect: CGRect = .zero
+    var hasFiles = false { didSet { refreshHint() } }
+    var ipValid = false { didSet { refreshHint() } }
+    var isWhite = false { didSet { applyTheme() } }
+    var windowOpen = false { didSet { windowChanged(from: oldValue) } }
+
+    private var canSend: Bool { return hasFiles && ipValid }
+    private var safeBottom: CGFloat { return window?.safeAreaInsets.bottom ?? 0 }
+
+    private let gooView = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
+    private let gooRenderer = GooRenderer()
+    private let fxLayer = UIView()
+    private let send = UIView()
+    private let glowView = UIView()
+    private let ring = UIView()
+    private let sbi = UIView()
+    private let sbiGradient = CAGradientLayer()
+    private let plane = UIImageView()
+    private let hint = UILabel()
+    private let chev = UIImageView()
+
+    private var bubbles: [Bubble] = []
+    private var ghosts: [Bubble] = []
+    private var lastGroups: [BubbleGroup] = []
+    private var link: CADisplayLink?
+    private var lastTime: CFTimeInterval = 0
+
+    private var dragX: CGFloat = 0
+    private var dragY: CGFloat = 0
+    private var vx: CGFloat = 0
+    private var vy: CGFloat = 0
+    private var tx: CGFloat = 0
+    private var ty: CGFloat = 0
+    private var dragging = false
+    private var spring = false
+    private var triggered = false
+    private var half = false
+    private var sawWindow = false
+    private var panStartX: CGFloat = 0
+    private var panStartY: CGFloat = 0
+    private var lastFade: CGFloat = -1
+
+    // MARK: Инициализация
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        gooRenderer.attach(to: gooView, manual: true)
+        addSubview(gooView)
+        addSubview(fxLayer)
+        fxLayer.isUserInteractionEnabled = false
+        addSubview(chev)
+        addSubview(hint)
+        addSubview(send)
+        buildSendButton()
+        buildHint()
+        applyTheme()
+        refreshHint()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func buildSendButton() {
+        let box = CGRect(x: 0, y: 0, width: 84, height: 84)
+        send.bounds = box
+
+        ring.frame = box
+        ring.isUserInteractionEnabled = false
+        ring.layer.cornerRadius = 42
+        ring.layer.borderWidth = 2
+        ring.layer.borderColor = stageAccent.cgColor
+        send.addSubview(ring)
+        startRipple(on: ring.layer, duration: 1.9)
+
+        glowView.frame = box
+        glowView.isUserInteractionEnabled = false
+        glowView.layer.cornerRadius = 42
+        glowView.backgroundColor = stageAccent.withAlphaComponent(0.25)
+        glowView.layer.shadowColor = stageAccent.cgColor
+        glowView.layer.shadowOpacity = 0.45
+        glowView.layer.shadowRadius = 16
+        glowView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        send.addSubview(glowView)
+
+        sbi.frame = box
+        sbi.isUserInteractionEnabled = false
+        sbi.layer.cornerRadius = 42
+        sbi.layer.masksToBounds = true
+        sbi.layer.borderWidth = 0.5
+        sbi.layer.borderColor = UIColor(white: 1, alpha: 0.9).cgColor
+        sbiGradient.frame = box
+        sbiGradient.colors = [
+            UIColor(red: 0.1882, green: 0.8196, blue: 0.3451, alpha: 0.82).cgColor,
+            UIColor(red: 0.0784, green: 0.6275, blue: 0.2353, alpha: 0.55).cgColor,
+        ]
+        sbiGradient.startPoint = CGPoint(x: 0.1, y: 0.0)
+        sbiGradient.endPoint = CGPoint(x: 0.9, y: 1.0)
+        sbi.layer.addSublayer(sbiGradient)
+        send.addSubview(sbi)
+
+        let config = UIImage.SymbolConfiguration(pointSize: 30, weight: .regular)
+        plane.image = UIImage(systemName: "paperplane", withConfiguration: config)
+        plane.tintColor = .white
+        plane.contentMode = .center
+        plane.frame = box
+        plane.transform = CGAffineTransform(rotationAngle: -8 * CGFloat.pi / 180)
+        plane.isUserInteractionEnabled = false
+        sbi.addSubview(plane)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        send.addGestureRecognizer(pan)
+    }
+
+    private func buildHint() {
+        hint.textAlignment = .center
+        hint.font = UIFont.systemFont(ofSize: 13)
+        hint.isUserInteractionEnabled = false
+
+        let config = UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        chev.image = UIImage(systemName: "chevron.up", withConfiguration: config)
+        chev.contentMode = .center
+        chev.isUserInteractionEnabled = false
+        chev.tintColor = stageAccent
+
+        let move = CABasicAnimation(keyPath: "transform.translation.y")
+        move.fromValue = 0
+        move.toValue = -6
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1.0
+        fade.toValue = 0.4
+        let group = CAAnimationGroup()
+        group.animations = [move, fade]
+        group.duration = 0.75
+        group.autoreverses = true
+        group.repeatCount = .infinity
+        group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        chev.layer.add(group, forKey: "chev")
+    }
+
+    private func applyTheme() {
+        if isWhite {
+            hint.textColor = UIColor(red: 60.0 / 255.0, green: 60.0 / 255.0, blue: 67.0 / 255.0, alpha: 0.62)
+        } else {
+            hint.textColor = UIColor(red: 235.0 / 255.0, green: 235.0 / 255.0, blue: 245.0 / 255.0, alpha: 0.6)
+        }
+    }
+
+    private func refreshHint() {
+        if !hasFiles {
+            hint.text = "Добавьте файлы"
+        } else if !ipValid {
+            hint.text = "Выберите получателя"
+        } else {
+            hint.text = "Потяните к центру, чтобы отправить"
+        }
+        chev.isHidden = !canSend
+    }
+
+    // MARK: Раскладка
+
+    private func restCenter() -> CGPoint {
+        return CGPoint(x: bounds.midX, y: bounds.height - safeBottom - 58 - 42)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        gooView.frame = bounds
+        fxLayer.frame = bounds
+        send.center = restCenter()
+        hint.frame = CGRect(x: 0, y: bounds.height - safeBottom - 28 - 18, width: bounds.width, height: 18)
+        chev.frame = CGRect(x: bounds.midX - 11, y: bounds.height - safeBottom - 148 - 22, width: 22, height: 22)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let pSend = convert(point, to: send)
+        if send.point(inside: pSend, with: event) { return send }
+        if dragging || triggered { return nil }
+        for b in bubbles.reversed() {
+            let q = convert(point, to: b.view)
+            if b.view.point(inside: q, with: event) { return b.view }
+        }
+        return nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            if link == nil {
+                let proxy = DisplayLinkProxy(self)
+                let l = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.fire))
+                l.add(to: .main, forMode: .common)
+                link = l
+            }
+            lastTime = 0
+            link?.isPaused = false
+            setNeedsLayout()
+        } else {
+            link?.invalidate()
+            link = nil
+        }
+    }
+
+    // MARK: Данные из SwiftUI
+
+    func apply(groups: [BubbleGroup]) {
+        if groups == lastGroups { return }
+        lastGroups = groups
+
+        let t = CGFloat(CACurrentMediaTime())
+        var keep = Set<String>()
+        for g in groups { keep.insert(g.key) }
+
+        var survivors: [Bubble] = []
+        for b in bubbles {
+            if keep.contains(b.key) {
+                survivors.append(b)
+            } else {
+                b.removedAt = t
+                b.view.isUserInteractionEnabled = false
+                ghosts.append(b)
+            }
+        }
+        bubbles = survivors
+
+        for g in groups {
+            var existing: Bubble? = nil
+            for b in bubbles where b.key == g.key { existing = b }
+            if let b = existing {
+                b.keys = g.keys
+                b.name = g.name
+                b.bytes = g.bytes
+                b.count = g.count
+                b.view.setText(g.emoji)
+            } else {
+                addBubble(g, t)
+            }
+        }
+        link?.isPaused = false
+    }
+
+    private func addBubble(_ g: BubbleGroup, _ t: CGFloat) {
+        let lg = CGFloat(log10(Double(max(g.bytes, 1))))
+        let radius = 26 + 16 * stClamp((lg - 3) / 6, 0, 1)
+
+        var best = CGPoint(x: 0.5, y: 0.5)
+        var bestD: CGFloat = -1
+        for _ in 0..<28 {
+            let cx = 0.14 + CGFloat.random(in: 0..<1) * 0.72
+            let cy = 0.16 + CGFloat.random(in: 0..<1) * 0.68
+            var d: CGFloat = 1
+            for o in bubbles {
+                let dx = o.hx - cx
+                let dy = (o.hy - cy) * 0.8
+                d = min(d, (dx * dx + dy * dy).squareRoot())
+            }
+            if d > bestD {
+                bestD = d
+                best = CGPoint(x: cx, y: cy)
+            }
+        }
+
+        let b = Bubble(group: g, r: g.key == "more" ? 30 : radius, hx: best.x, hy: best.y, t0: t)
+        b.view.onTap = { [weak self, weak b] in
+            guard let self, let b else { return }
+            self.onTip?(self.tipText(b))
+            Haptic.light()
+        }
+        b.view.onLong = { [weak self, weak b] in
+            guard let self, let b else { return }
+            Haptic.medium()
+            self.onRemove?(b.keys)
+        }
+        b.view.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
+        fxLayer.addSubview(b.view)
+        bubbles.append(b)
+    }
+
+    private func tipText(_ b: Bubble) -> String {
+        let size = Fmt.sizeHistory(b.bytes)
+        if b.key == "more" {
+            return "Ещё \(b.keys.count) · \(size)"
+        }
+        if b.key.hasPrefix("dir:") {
+            let word = BubbleGrouping.plural(b.count, "файл", "файла", "файлов")
+            return "\(b.name) · \(b.count) \(word) · \(size)"
+        }
+        return "\(b.name) · \(size)"
+    }
+
+    // MARK: Перетаскивание кнопки
+
+    private func progress() -> CGFloat {
+        let rest = restCenter()
+        let total = hypot(rest.x - bounds.midX, rest.y - bounds.midY)
+        let denom: CGFloat = total == 0 ? 1 : total
+        let dist = hypot(rest.x + dragX - bounds.midX, rest.y + dragY - bounds.midY)
+        return stClamp(1 - dist / denom, 0, 1)
+    }
+
+    @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            if triggered { return }
+            panStartX = dragX
+            panStartY = dragY
+            dragging = true
+            spring = false
+            vx = 0
+            vy = 0
+            Haptic.light()
+            link?.isPaused = false
+        case .changed:
+            if !dragging || triggered { return }
+            let tr = g.translation(in: self)
+            let f: CGFloat = canSend ? 1 : 0.12
+            var x = panStartX + tr.x * f
+            var y = panStartY + tr.y * f
+            let rest = restCenter()
+            if f == 1 {
+                x = stClamp(rest.x + x, 40, bounds.width - 40) - rest.x
+                y = stClamp(rest.y + y, 40, rest.y + 24) - rest.y
+            }
+            dragX = x
+            dragY = y
+            if f == 1 {
+                let p = progress()
+                if p > 0.5 && !half {
+                    half = true
+                    Haptic.medium()
+                }
+                if p < 0.4 { half = false }
+                if p >= 0.96 { trigger() }
+            }
+        case .ended, .cancelled, .failed:
+            endDrag()
+        default:
+            break
+        }
+    }
+
+    private func endDrag() {
+        if !dragging { return }
+        dragging = false
+        if triggered { return }
+        if canSend && progress() >= 0.78 {
+            trigger()
+        } else {
+            tx = 0
+            ty = 0
+            spring = true
+            half = false
+            if !canSend {
+                onToast?(hasFiles ? "Выберите получателя — нужен корректный IP" : "Сначала добавьте файлы")
+            }
+            Haptic.medium()
+            link?.isPaused = false
+        }
+    }
+
+    private func trigger() {
+        if triggered { return }
+        triggered = true
+        dragging = false
+        sawWindow = false
+        let rest = restCenter()
+        tx = bounds.midX - rest.x
+        ty = bounds.midY - rest.y
+        spring = true
+        Haptic.success()
+        link?.isPaused = false
+        onTrigger?()
+
+        // Если окно отправки так и не открылось (например, уже идёт передача) — вернём кнопку.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self else { return }
+            if self.triggered && !self.sawWindow && !self.windowOpen { self.endTrigger() }
+        }
+    }
+
+    private func windowChanged(from old: Bool) {
+        if windowOpen && !old { sawWindow = true }
+        if !windowOpen && old && triggered { endTrigger() }
+    }
+
+    private func endTrigger() {
+        triggered = false
+        half = false
+        tx = 0
+        ty = 0
+        spring = true
+        link?.isPaused = false
+    }
+
+    // MARK: Кадр (порт frame() из концепта)
+
+    fileprivate func tick() {
+        let now = CACurrentMediaTime()
+        var dt = now - lastTime
+        if lastTime == 0 { dt = 0.016 }
+        if dt > 0.033 { dt = 0.033 }
+        lastTime = now
+
+        let t = CGFloat(now)
+        let d = CGFloat(dt)
+        let w = bounds.width
+        let h = bounds.height
+        if w < 1 || h < 1 { return }
+
+        let rest = restCenter()
+        let stage = convert(globalStageRect, from: nil)
+
+        if spring {
+            let k: CGFloat = 170
+            let c: CGFloat = 16
+            vx += (-k * (dragX - tx) - c * vx) * d
+            vy += (-k * (dragY - ty) - c * vy) * d
+            dragX += vx * d
+            dragY += vy * d
+            let near = abs(dragX - tx) < 0.3 && abs(dragY - ty) < 0.3
+            if near && abs(vx) + abs(vy) < 2 {
+                dragX = tx
+                dragY = ty
+                vx = 0
+                vy = 0
+                spring = false
+            }
+        }
+
+        let sx = rest.x + dragX
+        let sy = rest.y + dragY
+        let p = progress()
+        let e = stSmooth(0.03, 1, p)
+        let o = 11 * e
+        let busy = dragging || triggered
+
+        var circles: [GooCircle] = []
+        var all: [Bubble] = bubbles
+        all.append(contentsOf: ghosts)
+
+        for b in all {
+            let bx = stage.minX + b.hx * stage.width
+            let by = stage.minY + b.hy * stage.height
+            let wobX = sin(t * 0.7 + b.ph) * 8
+            let wobY = cos(t * 0.55 + b.ph * 1.3) * 8
+            let orbX = cos(t * 2 + b.ph) * o
+            let orbY = sin(t * 2 + b.ph) * o
+            let x = (bx + wobX) * (1 - e) + sx * e + orbX
+            let y = (by + wobY) * (1 - e) + sy * e + orbY
+
+            let appear = stBack(stClamp((t - b.t0) / 0.6, 0, 1))
+            let breathe = 1 + 0.08 * sin(t * 3.6 + b.ph)
+            var k = appear * breathe * (1 - 0.12 * e)
+            if let removed = b.removedAt {
+                k *= 1 - stClamp((t - removed) / 0.3, 0, 1)
+            }
+            let kk = max(k, 0)
+
+            b.view.center = CGPoint(x: x, y: y)
+            b.view.transform = CGAffineTransform(scaleX: kk, y: kk)
+            b.view.rippleBox.alpha = 1 - e
+            b.view.label.alpha = b.removedAt != nil ? 0 : max(0, 1 - e * 1.2)
+            b.view.isUserInteractionEnabled = !busy && b.removedAt == nil
+            circles.append(GooCircle(x: x, y: y, r: b.r * kk))
+        }
+
+        var remaining: [Bubble] = []
+        for b in ghosts {
+            if let removed = b.removedAt, t - removed > 0.4 {
+                b.view.removeFromSuperview()
+            } else {
+                remaining.append(b)
+            }
+        }
+        ghosts = remaining
+
+        let coreScale: CGFloat = bubbles.isEmpty ? 0 : stSmooth(0.5, 1, p)
+        circles.append(GooCircle(x: sx, y: sy, r: 38 * coreScale))
+        gooRenderer.circles = circles
+        gooView.setNeedsDisplay()
+
+        let fade = min(1, p * 1.8)
+        if abs(fade - lastFade) > 0.01 || (fade == 0 && lastFade != 0) {
+            lastFade = fade
+            bridge?.fade = fade
+        }
+
+        let hh = stSmooth(0.72, 1, p)
+        if bubbles.isEmpty {
+            sbi.alpha = 0.45
+        } else {
+            sbi.alpha = canSend ? 1 - hh : 0.55
+        }
+        let inner = 1 - 0.5 * hh
+        sbi.transform = CGAffineTransform(scaleX: inner, y: inner)
+        glowView.alpha = sbi.alpha
+        ring.isHidden = bubbles.isEmpty || busy
+
+        let big: CGFloat = dragging ? 1.1 : 1
+        send.transform = CGAffineTransform(translationX: dragX, y: dragY).scaledBy(x: big, y: big)
+
+        let hintAlpha = 1 - min(1, p * 3)
+        hint.alpha = hintAlpha
+        chev.alpha = hintAlpha
+
+        let idle = bubbles.isEmpty && ghosts.isEmpty && !spring && !dragging && !triggered
+        if idle { link?.isPaused = true }
+    }
+}
+
+enum Haptic {
+    @MainActor static func light() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    @MainActor static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+    @MainActor static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+}
+
+// MARK: - SwiftUI-обёртка
+
+struct SendStage: UIViewRepresentable {
+    let groups: [BubbleGroup]
+    let stageRect: CGRect
+    let hasFiles: Bool
+    let ipValid: Bool
+    let isWhite: Bool
+    let windowOpen: Bool
+    let bridge: StageBridge
+    let onTrigger: () -> Void
+    let onTip: (String) -> Void
+    let onRemove: ([String]) -> Void
+    let onToast: (String) -> Void
+
+    func makeUIView(context: Context) -> SendStageView {
+        let view = SendStageView(frame: .zero)
+        view.bridge = bridge
+        return view
+    }
+
+    func updateUIView(_ view: SendStageView, context: Context) {
+        view.onTrigger = onTrigger
+        view.onTip = onTip
+        view.onRemove = onRemove
+        view.onToast = onToast
+        view.globalStageRect = stageRect
+        view.hasFiles = hasFiles
+        view.ipValid = ipValid
+        view.isWhite = isWhite
+        view.windowOpen = windowOpen
+        view.apply(groups: groups)
+    }
+}
