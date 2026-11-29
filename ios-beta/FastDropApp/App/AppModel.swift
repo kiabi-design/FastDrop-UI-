@@ -38,6 +38,12 @@ final class AppModel: ObservableObject {
     @Published var lastSavedPath: String?
     @Published var lastSavedFolder: String?
 
+    // MARK: Серия приёма (несколько файлов подряд)
+    @Published var rxFiles: [RxFile] = []
+    @Published var rxSeriesActive = false
+    private var rxEndTask: Task<Void, Never>?
+    private var rxTextTask: Task<Void, Never>?
+
     // MARK: Очередь и ввод
     @Published var queue: [OutgoingItem] = []
     @Published var ipText = Config.defaultIP
@@ -398,12 +404,20 @@ final class AppModel: ObservableObject {
             if ok { startBroadcastingPresence() } else { stopBroadcastingPresence() }
 
         case .started(let rel, let total, _):
-            resetStats()
+            rxEndTask?.cancel()
+            rxTextTask?.cancel()
             hideCardTask?.cancel()
+            if !rxSeriesActive {
+                // Новая серия: статистика и список принятого начинаются заново.
+                resetStats()
+                rxFiles = []
+                rxSeriesActive = true
+                transferCompleted = false
+            }
+            rxFiles.append(RxFile(id: UUID().uuidString, name: rel, bytes: total, received: 0, path: nil, done: false))
             cancelRequested = false
             isReceivingNow = true
             showStatusCard = true
-            transferCompleted = false
             currentFileName = rel
             currentFileIndex = 0
             totalFilesCount = 0
@@ -423,6 +437,7 @@ final class AppModel: ObservableObject {
             progress = total > 0 ? min(max(Double(received) / Double(total), 0), 1) : 0
             speedMBps = speed
             etaText = Fmt.eta(remaining: total - received, speedMBps: speed)
+            if let i = rxFiles.indices.last { rxFiles[i].received = received }
 
         case .finished(let rel, let fullPath, let size, let from):
             addHistory(TransferHistoryItem(
@@ -430,30 +445,67 @@ final class AppModel: ObservableObject {
                 savedPath: fullPath, timestamp: Date()
             ))
             isReceivingNow = false
-            transferCompleted = true
             progress = 1
             speedMBps = 0
             etaText = "00:00"
             transferredBytes = size
             lastSavedPath = fullPath
             lastSavedFolder = (fullPath as NSString).deletingLastPathComponent
-            status = "Файл принят"
-            toast("Сохранено в папку \(saveDirectoryName)", seconds: 2)
-            scheduleHideStatusCard()
-            openIncomingText(rel: rel, fullPath: fullPath, size: size, from: from)
+            if let i = rxFiles.lastIndex(where: { !$0.done }) {
+                rxFiles[i].done = true
+                rxFiles[i].received = size
+                rxFiles[i].bytes = size
+                rxFiles[i].path = fullPath
+            }
+            status = "Принято файлов: \(rxFiles.count)"
+            scheduleRxEnd(rel: rel, fullPath: fullPath, size: size, from: from)
 
         case .cancelled:
             isReceivingNow = false
+            rxSeriesActive = false
+            rxEndTask?.cancel()
+            rxTextTask?.cancel()
+            rxFiles = []
             status = "Приём отменён"
             speedMBps = 0
             scheduleHideStatusCard()
 
         case .failed(let message):
             isReceivingNow = false
+            rxSeriesActive = false
+            rxEndTask?.cancel()
+            rxTextTask?.cancel()
             speedMBps = 0
             status = message
             scheduleHideStatusCard()
         }
+    }
+
+    /// Серия считается законченной, если 3 секунды не приходит новых файлов.
+    /// Одиночное текстовое сообщение открываем почти сразу, как и раньше.
+    private func scheduleRxEnd(rel: String, fullPath: String, size: Int, from: String) {
+        rxEndTask?.cancel()
+        rxTextTask?.cancel()
+        if rxFiles.count == 1 {
+            rxTextTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard let self, !Task.isCancelled, !self.isReceivingNow, self.rxFiles.count == 1 else { return }
+                self.openIncomingText(rel: rel, fullPath: fullPath, size: size, from: from)
+            }
+        }
+        rxEndTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, !Task.isCancelled, !self.isReceivingNow else { return }
+            self.finishRxSeries()
+        }
+    }
+
+    private func finishRxSeries() {
+        rxSeriesActive = false
+        transferCompleted = true
+        status = rxFiles.count == 1 ? "Файл принят" : "Принято файлов: \(rxFiles.count)"
+        toast("Сохранено в папку \(saveDirectoryName)", seconds: 2)
+        scheduleHideStatusCard()
     }
 
     private func openIncomingText(rel: String, fullPath: String, size: Int, from: String) {
@@ -491,10 +543,19 @@ final class AppModel: ObservableObject {
     }
 
     func cancelTransfer() {
+        let wasReceiving = isReceivingNow || rxSeriesActive
         cancelRequested = true
         cancelFlag.value = true
         sendConnection.value?.cancel()
         receiver.cancelActive()
+        if wasReceiving {
+            // Отправитель обычно сразу шлёт следующий файл — 10 секунд не принимаем.
+            receiver.rejectIncoming(for: 10)
+            rxEndTask?.cancel()
+            rxTextTask?.cancel()
+            rxSeriesActive = false
+            rxFiles = []
+        }
         isTransferring = false
         isReceivingNow = false
         speedMBps = 0
@@ -735,6 +796,12 @@ final class AppModel: ObservableObject {
             return
         }
         previewURL = URL(fileURLWithPath: path)
+    }
+
+    /// Открывает «Файлы» в папке, куда сохранён конкретный файл.
+    func openFolder(ofPath path: String) {
+        lastSavedFolder = (path as NSString).deletingLastPathComponent
+        openReceivedFolder()
     }
 
     func openReceivedFolder() {
