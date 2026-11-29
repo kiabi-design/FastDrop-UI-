@@ -21,6 +21,7 @@ final class ReceiverService: @unchecked Sendable {
     let saveDirectory: Locked<URL>
     private let cancelled = Locked(false)
     private let activeConnection = Locked<NWConnection?>(nil)
+    private let rejectUntil = Locked<Date>(Date.distantPast)
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "fastdrop.receiver")
 
@@ -49,6 +50,11 @@ final class ReceiverService: @unchecked Sendable {
         }
         l.newConnectionHandler = { [weak self] conn in
             guard let self else { conn.cancel(); return }
+            // После ручной отмены отправитель обычно шлёт следующий файл — не принимаем его.
+            if Date() < self.rejectUntil.value {
+                conn.cancel()
+                return
+            }
             Task.detached(priority: .userInitiated) { await self.handle(conn) }
         }
         l.start(queue: queue)
@@ -59,6 +65,10 @@ final class ReceiverService: @unchecked Sendable {
         listener?.stateUpdateHandler = nil
         listener?.cancel()
         listener = nil
+    }
+
+    func rejectIncoming(for seconds: TimeInterval) {
+        rejectUntil.value = Date().addingTimeInterval(seconds)
     }
 
     func cancelActive() {
