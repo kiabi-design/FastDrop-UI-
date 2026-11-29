@@ -59,7 +59,7 @@ struct GooUniforms {
 final class GooRenderer: NSObject, MTKViewDelegate {
     var circles: [GooCircle] = []
     var provider: ((CFTimeInterval, CGSize) -> [GooCircle])?
-    var color = SIMD4<Float>(0.17, 0.70, 0.33, 1)
+    var color = SIMD4<Float>(0.22, 0.48, 0.92, 1)
     var bodyAlpha: Float = 0.36
     var rimAlpha: Float = 0.62
     var glowAlpha: Float = 0.2

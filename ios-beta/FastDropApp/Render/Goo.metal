@@ -74,7 +74,7 @@ fragment float4 gooFragment(GooOut in [[stage_in]],
 
     float aBody = u.color.a * shape;
     float aRim = u.rim * smoothstep(-4.0, -0.4, d) * shape;
-    float3 rimColor = mix(rgb, float3(0.74, 0.98, 0.82), 0.72);
+    float3 rimColor = mix(rgb, float3(0.76, 0.87, 1.0), 0.72);
 
     float3 premul = rimColor * aRim + rgb * aBody * (1.0 - aRim);
     float alpha = aRim + aBody * (1.0 - aRim);

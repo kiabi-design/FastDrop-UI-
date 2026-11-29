@@ -112,61 +112,68 @@ fragment float4 bgFragment(BGOut in [[stage_in]],
     float2 pos = in.uv * size;
     bool isW = u.white > 0.5;
 
-    float3 col   = isW ? float3(0.8902, 0.9333, 0.9020) : float3(0.0);
-    float3 gAmb  = isW ? float3(0.1333, 0.7725, 0.3686) : float3(0.1216, 1.0000, 0.2471);
-    float3 cGlow = isW ? float3(0.1333, 0.7725, 0.3686) : float3(0.1020, 0.8627, 0.1961);
-    float3 cMid  = isW ? float3(0.0863, 0.6392, 0.2902) : float3(0.2510, 1.0000, 0.3216);
-    float3 cCore = isW ? float3(0.0824, 0.5020, 0.2392) : float3(0.7216, 1.0000, 0.7373);
-    float soft = isW ? 1.3 : 1.0;
-    float k = isW ? 0.85 : 1.0;
-    float breathe = 1.0 + 0.45 * u.energy;
+    // Чёрный фон и полупрозрачные шёлковые ленты (как на обоях-референсе).
+    float3 col  = isW ? float3(0.929, 0.941, 0.961) : float3(0.0);
+    float3 ink  = isW ? float3(0.20, 0.23, 0.30) : float3(0.93, 0.95, 1.00);
+    float3 cool = isW ? float3(0.55, 0.66, 0.88) : float3(0.16, 0.30, 0.62);
+    float k = isW ? 0.7 : 1.0;
+    float breathe = 1.0 + 0.4 * u.energy;
 
-    // Мягкое зелёное свечение, медленно «дышит».
-    col = ambientGlow(col, pos, size, 1.00, 0.17, 0.62, gAmb, 0.20 * soft * breathe * (1.0 + 0.12 * sin(u.time * 0.55)));
-    col = ambientGlow(col, pos, size, 0.00, 0.72, 0.50, gAmb, 0.09 * soft * breathe * (1.0 + 0.15 * sin(u.time * 0.45 + 1.7)));
-    col = ambientGlow(col, pos, size, 1.00, 0.60, 0.45, gAmb, 0.05 * soft * breathe);
-    col = ambientGlow(col, pos, size, 0.78, 0.97, 0.55, gAmb, 0.20 * soft * breathe * (1.0 + 0.12 * sin(u.time * 0.5 + 3.1)));
+    // Едва заметное холодное свечение по углам.
+    col = ambientGlow(col, pos, size, 1.00, 0.00, 0.85, cool, 0.07 * breathe);
+    col = ambientGlow(col, pos, size, 0.00, 1.00, 0.85, cool, 0.05 * breathe);
 
-    // Пять волн. Каждая — функция y(x), поэтому расстояние до кривой считаем
-    // по высоте и наклону (дёшево и достаточно точно для блика).
     for (int i = 0; i < WAVE_COUNT; i++) {
         constant WaveInfo &w = waves[i];
         float x01 = in.uv.x;
+        if (x01 < w.xmin || x01 > w.xmax) { continue; }
+
         float span = w.xmax - w.xmin;
         float tx = clamp((x01 - w.xmin) / span, 0.0, 1.0) * float(CURVE_N - 1);
         int i0 = int(floor(tx));
         int i1 = min(i0 + 1, CURVE_N - 1);
         float f = tx - float(i0);
-        float y0 = curves[i * CURVE_N + i0];
-        float y1 = curves[i * CURVE_N + i1];
-        float yN = mix(y0, y1, f);
-        float slopeN = (y1 - y0) / (span / float(CURVE_N - 1));
+        float y0n = curves[i * CURVE_N + i0];
+        float y1n = curves[i * CURVE_N + i1];
+        float yN = mix(y0n, y1n, f);
+        float slopeN = (y1n - y0n) / (span / float(CURVE_N - 1));
 
-        // Лёгкое колыхание и бегущая яркость; во время передачи — сильнее.
-        float wobble = sin(x01 * 6.0 + u.time * 0.9 + w.phase) * (2.0 + 4.0 * u.energy);
-        float yPt = yN * size.y + wobble;
-        float dy = pos.y - yPt;
+        // Первая кромка ленты — кривая, вторая смещена на «толщину»,
+        // которая плавно меняется и проходит через ноль (шёлк перекручивается).
+        float wobble = sin(x01 * 5.0 + u.time * 0.35 + w.phase) * (3.0 + 5.0 * u.energy);
+        float yA = yN * size.y + wobble;
+        float twist = sin(x01 * (2.4 + 0.5 * float(i)) * 3.14159 + w.phase * 2.0 + u.time * 0.12);
+        float thick = twist * (70.0 + 45.0 * w.scale) * (0.85 + 0.15 * sin(u.time * 0.2 + float(i)));
+        float yB = yA + thick;
+
+        float lo = min(yA, yB) - 48.0;
+        float hi = max(yA, yB) + 48.0;
+        if (pos.y < lo || pos.y > hi) { continue; }
+
         float slopePx = slopeN * size.y / size.x;
+        float norm = sqrt(1.0 + slopePx * slopePx);
+        float dA = fabs(pos.y - yA) / norm;
+        float dB = fabs(pos.y - yB) / norm;
 
-        float d;
-        float outside = x01 - clamp(x01, w.xmin, w.xmax);
-        if (outside != 0.0) {
-            d = length(float2(outside * size.x, dy));
-        } else {
-            d = fabs(dy) / sqrt(1.0 + slopePx * slopePx);
-        }
+        // Плавное исчезновение лент у концов кривой.
+        float ends = smoothstep(w.xmin, w.xmin + 0.14 * span, x01)
+                   * (1.0 - smoothstep(w.xmax - 0.14 * span, w.xmax, x01));
 
-        float widest = 13.0 * w.scale + 40.0;
-        if (d > widest) continue;
-
-        float g = gradientAlpha(waves[i], x01) * k;
-        float flow = 1.0 + 0.30 * (0.3 + u.energy) * sin(x01 * 9.0 - u.time * 2.2 + float(i) * 1.7);
+        float g = gradientAlpha(w, x01) * k * ends;
+        float flow = 1.0 + 0.30 * (0.3 + u.energy) * sin(x01 * 7.0 - u.time * 1.6 + float(i) * 1.7);
         g *= flow;
 
-        col = mix(col, cGlow, clamp(g * 0.30, 0.0, 1.0) * strokeCoverage(d, 26.0 * w.scale, 12.0));
-        col = mix(col, cGlow, clamp(g * 0.55, 0.0, 1.0) * strokeCoverage(d, 9.0 * w.scale, 5.0));
-        col = mix(col, cMid,  clamp(g * 0.75, 0.0, 1.0) * strokeCoverage(d, 3.0 * w.scale, 1.6));
-        col = mix(col, cCore, clamp(g * 1.00, 0.0, 1.0) * strokeCoverage(d, 1.2 * w.scale, 0.0));
+        // Прозрачная заливка между кромками: ярче у первой, угасает ко второй.
+        float t = (pos.y - yA) / (fabs(thick) < 1.0 ? 1.0 : thick);
+        float inside = smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(0.95, 1.0, t));
+        float fillA = 0.13 * pow(clamp(1.0 - t, 0.0, 1.0), 1.7) * inside * smoothstep(3.0, 40.0, fabs(thick));
+        col = mix(col, ink, clamp(g * fillA, 0.0, 1.0));
+
+        // Мягкое свечение и тонкие светлые кромки.
+        col = mix(col, ink, clamp(g * 0.10, 0.0, 1.0) * strokeCoverage(dA, 7.0, 6.0));
+        col = mix(col, ink, clamp(g * 0.05, 0.0, 1.0) * strokeCoverage(dB, 7.0, 6.0));
+        col = mix(col, ink, clamp(g * 0.62, 0.0, 1.0) * strokeCoverage(dA, 1.3, 0.8));
+        col = mix(col, ink, clamp(g * 0.26, 0.0, 1.0) * strokeCoverage(dB, 1.0, 0.7));
     }
 
     // Лёгкий шум против полос на градиентах.
@@ -198,12 +205,12 @@ fragment float4 bgFragment(BGOut in [[stage_in]],
         float sig = big ? 16.0 : 9.0;
         float ds = sdRoundRect(p - float2(0.0, shift), halfSz, r);
         float cov = 0.5 * (1.0 - erfApprox(ds / (sig * 1.41421356)));
-        float3 shadowColor = isW ? float3(0.0549, 0.2314, 0.1098) : float3(0.0);
+        float3 shadowColor = isW ? float3(0.07, 0.12, 0.25) : float3(0.0);
         float4 sh = overPM(float4(0.0), shadowColor, (isW ? 0.20 : 0.60) * cov);
         if (!isW) {
             float gs = big ? 22.0 : 12.0;
             float gcov = 0.5 * (1.0 - erfApprox(max(d, 0.0) / (gs * 1.41421356)));
-            sh = overPM(sh, float3(0.2235, 1.0, 0.3529), 0.07 * gcov);
+            sh = overPM(sh, float3(0.25, 0.50, 1.0), 0.06 * gcov);
         }
         float fade = 1.0 - smoothstep(margin * 0.55, margin, d);
         acc += sh * outsideMask * fade;
@@ -226,7 +233,7 @@ fragment float4 bgFragment(BGOut in [[stage_in]],
             body = overPM(body, tint.rgb, mix(0.32, 0.12, tDiag) * tint.a);
         }
 
-        float3 accent = isW ? float3(0.0863, 0.6392, 0.2902) : float3(0.3569, 0.9490, 0.4667);
+        float3 accent = isW ? float3(0.12, 0.44, 0.84) : float3(0.33, 0.58, 0.98);
 
         // 1. Свет вдоль кромки: ощущение толщины стекла.
         float edgeW = min(shortSide * 0.20, 14.0);
@@ -252,24 +259,24 @@ fragment float4 bgFragment(BGOut in [[stage_in]],
         // 3. Перелив: зелёно-салатовый отсвет фона.
         float4 i0 = float4(accent, isW ? 0.14 : 0.16);
         float4 i1 = float4(accent, 0.0);
-        float4 i2 = float4(0.7843, 1.0, 0.6902, isW ? 0.0 : 0.07);
+        float4 i2 = float4(0.70, 0.82, 1.0, isW ? 0.0 : 0.07);
         float4 i3 = float4(accent, isW ? 0.10 : 0.13);
         float4 ic = grad4(tDiag, i0, i1, i2, i3, 0.38, 0.68);
         body = overPM(body, ic.rgb, ic.a);
 
         // 4. Яркая тонкая кромка (зеркальный край).
         float rimCov = clamp(0.65 - fabs(depth - 0.7) + 0.5, 0.0, 1.0);
-        float4 r0 = isW ? float4(1.0, 1.0, 1.0, 1.0) : float4(0.8941, 1.0, 0.9098, 0.85);
+        float4 r0 = isW ? float4(1.0, 1.0, 1.0, 1.0) : float4(0.90, 0.94, 1.0, 0.85);
         float4 r1 = float4(1.0, 1.0, 1.0, 0.08);
         float4 r2 = float4(1.0, 1.0, 1.0, 0.0);
-        float4 r3 = isW ? float4(1.0, 1.0, 1.0, 0.9) : float4(0.3333, 0.9412, 0.4157, 0.55);
+        float4 r3 = isW ? float4(1.0, 1.0, 1.0, 0.9) : float4(0.40, 0.64, 1.0, 0.55);
         float4 rc = grad4(tDiag, r0, r1, r2, r3, 0.35, 0.65);
         body = overPM(body, rc.rgb, rc.a * rimCov);
 
         // 5. Тёмный контур на светлом фоне.
         if (isW) {
             float oc = clamp(0.4 - fabs(depth - 0.4) + 0.5, 0.0, 1.0);
-            body = overPM(body, float3(0.0549, 0.2314, 0.1098), 0.12 * oc);
+            body = overPM(body, float3(0.07, 0.12, 0.25), 0.12 * oc);
         }
 
         acc += body * insideMask;
