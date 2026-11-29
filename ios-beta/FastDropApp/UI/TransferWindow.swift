@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Окно отправки: пузырьки разлетаются по экрану, у каждого свой прогресс,
-/// заполненные втягиваются в «дыру» в центре.
+/// Окно передачи.
+/// Отправка: пузырьки разлетаются по экрану, у каждого свой прогресс, заполненные втягиваются в «дыру».
+/// Приём: капли рождаются из «дыры» и остаются на экране (тап — файл, удержание — папка).
 struct TransferWindow: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.isWhite) private var isWhite
@@ -12,6 +13,12 @@ struct TransferWindow: View {
     // MARK: Производные значения
 
     private var hasSnapshot: Bool { return isSender && !snapshot.isEmpty }
+
+    /// Идёт передача (для приёма — ещё и пауза между файлами серии).
+    private var isActive: Bool {
+        if isSender { return model.busy }
+        return model.busy || model.rxSeriesActive
+    }
 
     private var totalBytes: Int {
         if hasSnapshot {
@@ -36,47 +43,58 @@ struct TransferWindow: View {
     }
 
     private var progressValue: Double {
+        if !isSender { return model.progress }
         if totalBytes <= 0 { return model.progress }
         return min(1, max(0, Double(doneBytes) / Double(totalBytes)))
     }
 
-    private var isFailed: Bool { return !model.busy && model.status.hasPrefix("Ошибка") }
-    private var isDone: Bool { return !model.busy && model.transferCompleted && !isFailed }
+    private var isFailed: Bool { return !isActive && model.status.hasPrefix("Ошибка") }
+    private var isDone: Bool { return !isActive && model.transferCompleted && !isFailed }
 
-    /// Пузыри и доля каждого, уже переданная получателю.
+    // Приём: итоги серии.
+    private var rxReceivedBytes: Int {
+        var sum = 0
+        for f in model.rxFiles { sum += f.done ? f.bytes : f.received }
+        return sum
+    }
+
+    private var rxDoneCount: Int {
+        var n = 0
+        for f in model.rxFiles where f.done { n += 1 }
+        return n
+    }
+
+    private var rxSeriesEnded: Bool {
+        return !model.rxSeriesActive && !model.isReceivingNow && !model.rxFiles.isEmpty
+    }
+
+    /// Пузыри отправки и доля каждого, уже переданная получателю.
     private func sinkItems(done: Bool) -> [SinkItem] {
-        if hasSnapshot {
-            let groups = BubbleGrouping.groups(from: snapshot)
-            let before = max(0, model.currentFileIndex - 1)
-            var doneByKey: [String: Int] = [:]
-            for (i, item) in snapshot.enumerated() {
-                let k = BubbleGrouping.key(for: item)
-                if done || i < before {
-                    doneByKey[k, default: 0] += item.sizeBytes
-                } else if i == before && model.busy {
-                    doneByKey[k, default: 0] += model.transferredBytes
-                }
+        if !hasSnapshot { return [] }
+        let groups = BubbleGrouping.groups(from: snapshot)
+        let before = max(0, model.currentFileIndex - 1)
+        var doneByKey: [String: Int] = [:]
+        for (i, item) in snapshot.enumerated() {
+            let k = BubbleGrouping.key(for: item)
+            if done || i < before {
+                doneByKey[k, default: 0] += item.sizeBytes
+            } else if i == before && model.busy {
+                doneByKey[k, default: 0] += model.transferredBytes
             }
-            var list: [SinkItem] = []
-            for g in groups {
-                var sent = 0
-                for key in g.keys { sent += doneByKey[key] ?? 0 }
-                var fraction: Double = 0
-                if done {
-                    fraction = 1
-                } else if g.bytes > 0 {
-                    fraction = min(1, max(0, Double(sent) / Double(g.bytes)))
-                }
-                list.append(SinkItem(key: g.key, emoji: g.emoji, bytes: g.bytes, fraction: fraction, multi: g.count > 1))
-            }
-            return list
         }
-        if isSender { return [] }
-
-        let name = model.currentFileName
-        if name.isEmpty { return [] }
-        let fraction = done ? 1 : min(1, max(0, model.progress))
-        return [SinkItem(key: "rx", emoji: BubbleGrouping.emojiFor(name), bytes: model.totalBytes, fraction: fraction)]
+        var list: [SinkItem] = []
+        for g in groups {
+            var sent = 0
+            for key in g.keys { sent += doneByKey[key] ?? 0 }
+            var fraction: Double = 0
+            if done {
+                fraction = 1
+            } else if g.bytes > 0 {
+                fraction = min(1, max(0, Double(sent) / Double(g.bytes)))
+            }
+            list.append(SinkItem(key: g.key, emoji: g.emoji, bytes: g.bytes, fraction: fraction, multi: g.count > 1))
+        }
+        return list
     }
 
     // MARK: Экран
@@ -114,6 +132,8 @@ struct TransferWindow: View {
             chipText = "Готово"
         } else if hasSnapshot && snapshot.count > 1 {
             chipText = "\(max(1, model.currentFileIndex)) из \(snapshot.count)"
+        } else if !isSender && model.rxFiles.count > 1 {
+            chipText = "Приём · \(model.rxFiles.count)"
         }
 
         return HStack {
@@ -121,9 +141,9 @@ struct TransferWindow: View {
             Spacer()
             GlassIconButton(
                 icon: done ? "checkmark" : "xmark",
-                danger: !done && !failed
+                danger: isActive
             ) {
-                if model.busy {
+                if isActive {
                     model.cancelTransfer()
                 } else {
                     model.closeTransferScreen()
@@ -132,25 +152,51 @@ struct TransferWindow: View {
         }
     }
 
-    // MARK: Сцена с пузырьками и дырой
+    // MARK: Сцена
 
     private func stage(_ p: GlassPalette, value: Double, done: Bool, failed: Bool) -> some View {
         ZStack {
-            SinkStage(items: sinkItems(done: done), finished: done, failed: failed)
+            stageLayer(done: done, failed: failed)
             centerLabel(value: value, done: done, failed: failed)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    @ViewBuilder
+    private func stageLayer(done: Bool, failed: Bool) -> some View {
+        if isSender {
+            SinkStage(items: sinkItems(done: done), finished: done, failed: failed)
+        } else {
+            RxStage(
+                files: model.rxFiles,
+                seriesEnded: rxSeriesEnded,
+                failed: failed,
+                onOpenFile: { path in model.openReceivedFile(path) },
+                onOpenFolder: { path in model.openFolder(ofPath: path) },
+                onToast: { text in model.toast(text, seconds: 2) }
+            )
+        }
+    }
+
     private func centerLabel(value: Double, done: Bool, failed: Bool) -> some View {
-        VStack(spacing: 1) {
+        let receivingNow = model.isReceivingNow
+        let waiting = !isSender && model.rxSeriesActive && !model.isReceivingNow
+
+        return VStack(spacing: 1) {
             if failed {
                 Image(systemName: "exclamationmark")
                     .font(.system(size: 30, weight: .bold))
             } else if done {
                 Image(systemName: "checkmark")
                     .font(.system(size: 30, weight: .bold))
-            } else {
+            } else if waiting {
+                Text("\(model.rxFiles.count)")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                Text("принято")
+                    .font(.system(size: 10, weight: .semibold))
+                    .opacity(0.75)
+            } else if isSender || receivingNow {
                 Text("\(Int((value * 100).rounded()))%")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .monospacedDigit()
@@ -180,19 +226,30 @@ struct TransferWindow: View {
     }
 
     private func fileTitle(done: Bool) -> String {
-        if done && hasSnapshot {
-            let word = BubbleGrouping.plural(snapshot.count, "файл", "файла", "файлов")
-            return "\(snapshot.count) \(word) · \(Fmt.sizeHistory(totalBytes))"
+        if isSender {
+            if done && hasSnapshot {
+                let word = BubbleGrouping.plural(snapshot.count, "файл", "файла", "файлов")
+                return "\(snapshot.count) \(word) · \(Fmt.sizeHistory(totalBytes))"
+            }
+            if model.currentFileName.isEmpty { return "Подготовка…" }
+            return model.currentFileName
         }
-        if model.currentFileName.isEmpty { return isSender ? "Подготовка…" : "Приём…" }
-        return model.currentFileName
+
+        if model.isReceivingNow && !model.currentFileName.isEmpty { return model.currentFileName }
+        if !model.rxFiles.isEmpty {
+            let n = model.rxFiles.count
+            let word = BubbleGrouping.plural(n, "файл", "файла", "файлов")
+            return "Принято: \(n) \(word) · \(Fmt.sizeHistory(rxReceivedBytes))"
+        }
+        return "Приём…"
     }
 
     private func statusLine(done: Bool, failed: Bool) -> String {
         if failed { return model.status }
-        if done { return isSender ? "Отправка завершена" : "Файл принят" }
+        if done { return isSender ? "Отправка завершена" : "Приём завершён" }
         if isSender { return "Отправка на \(model.ipText.trimmingCharacters(in: .whitespaces))…" }
-        return "Приём…"
+        if model.isReceivingNow { return "Приём…" }
+        return "Ожидание следующих файлов…"
     }
 
     // MARK: Статистика
@@ -201,6 +258,11 @@ struct TransferWindow: View {
         var c1 = ("Осталось", Fmt.eta(remaining: totalBytes - doneBytes, speedMBps: model.speedMBps))
         var c2 = ("Передано", Fmt.sizeHistory(doneBytes))
         var c3 = ("Всего", Fmt.sizeHistory(totalBytes))
+        if !isSender {
+            c1 = ("Принято", "\(rxDoneCount)")
+            c2 = ("Размер", Fmt.sizeHistory(rxReceivedBytes))
+            c3 = ("Скорость", String(format: "%.1f МБ/с", model.speedMBps))
+        }
         if done {
             c1 = ("Средняя", Fmt.speed(model.stats.avg) + " МБ/с")
             c2 = ("Макс.", Fmt.speed(model.stats.maxOrNil) + " МБ/с")
@@ -237,7 +299,7 @@ struct TransferWindow: View {
 
     @ViewBuilder
     private func actions(done: Bool, failed: Bool) -> some View {
-        if model.busy {
+        if isActive {
             GlassButton(label: "Отменить", danger: true, expand: true) { model.cancelTransfer() }
         } else if done && isSender {
             HStack(spacing: 12) {
