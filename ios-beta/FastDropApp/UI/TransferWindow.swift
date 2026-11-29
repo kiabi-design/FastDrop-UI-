@@ -67,7 +67,7 @@ struct TransferWindow: View {
                 } else if g.bytes > 0 {
                     fraction = min(1, max(0, Double(sent) / Double(g.bytes)))
                 }
-                list.append(SinkItem(key: g.key, emoji: g.emoji, bytes: g.bytes, fraction: fraction))
+                list.append(SinkItem(key: g.key, emoji: g.emoji, bytes: g.bytes, fraction: fraction, multi: g.count > 1))
             }
             return list
         }

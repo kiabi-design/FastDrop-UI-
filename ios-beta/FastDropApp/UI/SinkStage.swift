@@ -8,6 +8,8 @@ struct SinkItem: Equatable {
     var emoji: String
     var bytes: Int
     var fraction: Double
+    /// В капле больше одного файла — внутри показывается маленький «+».
+    var multi: Bool = false
 }
 
 private func skClamp(_ v: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGFloat {
@@ -47,7 +49,7 @@ private final class SinkBubble {
 
     init(item: SinkItem, order: Int, t0: CGFloat) {
         let lg = CGFloat(log10(Double(max(item.bytes, 1))))
-        let radius = 26 + 14 * skClamp((lg - 3) / 6, 0, 1)
+        let radius = 31 + 16 * skClamp((lg - 3) / 6, 0, 1)
         self.key = item.key
         self.order = order
         self.t0 = t0
@@ -59,6 +61,7 @@ private final class SinkBubble {
 
         view.rippleBox.isHidden = true
         view.isUserInteractionEnabled = false
+        view.setMore(item.multi)
 
         let path = UIBezierPath(
             arcCenter: CGPoint(x: radius, y: radius),
@@ -357,7 +360,7 @@ final class SinkStageView: UIView {
 
             b.view.center = CGPoint(x: x, y: y)
             b.view.transform = CGAffineTransform(scaleX: kk, y: kk)
-            b.view.label.alpha = labelAlpha
+            b.view.setContentAlpha(labelAlpha)
             b.arc.strokeEnd = b.shown
             b.arc.opacity = Float(ringAlpha)
             b.track.opacity = Float(ringAlpha)

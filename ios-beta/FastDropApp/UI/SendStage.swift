@@ -14,7 +14,7 @@ struct BubbleGroup: Equatable {
 }
 
 enum BubbleGrouping {
-    static let maxBubbles = 12
+    static let maxBubbles = 10
 
     static func key(for item: OutgoingItem) -> String {
         if let slash = item.relativeName.firstIndex(of: "/") {
@@ -54,15 +54,16 @@ enum BubbleGrouping {
         }
         if list.count <= maxBubbles { return list }
 
-        let head = Array(list.prefix(maxBubbles - 1))
-        let tail = Array(list.dropFirst(maxBubbles - 1))
-        var more = BubbleGroup(key: "more", keys: [], name: "Ещё", bytes: 0, count: 0, emoji: "+\(tail.count)")
-        for g in tail {
-            more.keys.append(contentsOf: g.keys)
-            more.bytes += g.bytes
-            more.count += g.count
+        // Больше капель не появляется: лишние выборы вливаются в уже существующие (по кругу).
+        var result = Array(list.prefix(maxBubbles))
+        let extra = Array(list.dropFirst(maxBubbles))
+        for (offset, g) in extra.enumerated() {
+            let target = offset % maxBubbles
+            result[target].keys.append(contentsOf: g.keys)
+            result[target].bytes += g.bytes
+            result[target].count += g.count
         }
-        return head + [more]
+        return result
     }
 
     static func emojiFor(_ name: String) -> String {
@@ -159,6 +160,7 @@ final class BubbleView: UIView {
     private let glow = CAGradientLayer()
     private let shade = CAGradientLayer()
     private let spec = CALayer()
+    private let badge = UILabel()
 
     init(radius: CGFloat, text: String) {
         self.radius = radius
@@ -205,6 +207,21 @@ final class BubbleView: UIView {
         addSubview(label)
         setText(text)
 
+        // Маленький «+» внутри капли: в ней больше одного файла.
+        let badgeSize = radius * 0.4
+        badge.text = "+"
+        badge.font = UIFont.systemFont(ofSize: radius * 0.36, weight: .heavy)
+        badge.textColor = .white
+        badge.textAlignment = .center
+        badge.backgroundColor = UIColor(white: 0, alpha: 0.38)
+        badge.layer.cornerRadius = badgeSize / 2
+        badge.layer.masksToBounds = true
+        badge.frame = CGRect(x: 0, y: 0, width: badgeSize, height: badgeSize)
+        badge.center = CGPoint(x: radius + radius * 0.5, y: radius + radius * 0.5)
+        badge.isHidden = true
+        badge.isUserInteractionEnabled = false
+        addSubview(badge)
+
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
         addGestureRecognizer(tap)
         let long = UILongPressGestureRecognizer(target: self, action: #selector(handleLong(_:)))
@@ -235,6 +252,15 @@ final class BubbleView: UIView {
             shade.setAffineTransform(t)
         }
         CATransaction.commit()
+    }
+
+    func setMore(_ more: Bool) {
+        badge.isHidden = !more
+    }
+
+    func setContentAlpha(_ a: CGFloat) {
+        label.alpha = a
+        badge.alpha = a
     }
 
     func setText(_ text: String) {
@@ -581,6 +607,7 @@ final class SendStageView: UIView {
                 b.bytes = g.bytes
                 b.count = g.count
                 b.view.setText(g.emoji)
+                b.view.setMore(g.count > 1)
             } else {
                 addBubble(g, t)
             }
@@ -590,7 +617,7 @@ final class SendStageView: UIView {
 
     private func addBubble(_ g: BubbleGroup, _ t: CGFloat) {
         let lg = CGFloat(log10(Double(max(g.bytes, 1))))
-        let radius = 26 + 16 * stClamp((lg - 3) / 6, 0, 1)
+        let radius = 31 + 17 * stClamp((lg - 3) / 6, 0, 1)
 
         let stage = currentStage()
         let sw = max(stage.width, 1)
@@ -612,7 +639,7 @@ final class SendStageView: UIView {
             }
         }
 
-        let b = Bubble(group: g, r: g.key == "more" ? 30 : radius, hx: best.x, hy: best.y, t0: t)
+        let b = Bubble(group: g, r: radius, hx: best.x, hy: best.y, t0: t)
         b.view.onTap = { [weak self, weak b] in
             guard let self, let b else { return }
             self.onTip?(self.tipText(b))
@@ -623,6 +650,7 @@ final class SendStageView: UIView {
             Haptic.medium()
             self.onRemove?(b.keys)
         }
+        b.view.setMore(g.count > 1)
         b.view.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
         fxLayer.addSubview(b.view)
         bubbles.append(b)
@@ -630,8 +658,8 @@ final class SendStageView: UIView {
 
     private func tipText(_ b: Bubble) -> String {
         let size = Fmt.sizeHistory(b.bytes)
-        if b.key == "more" {
-            return "Ещё \(b.keys.count) · \(size)"
+        if b.keys.count > 1 {
+            return "\(b.name) и ещё \(b.keys.count - 1) · \(size)"
         }
         if b.key.hasPrefix("dir:") {
             let word = BubbleGrouping.plural(b.count, "файл", "файла", "файлов")
@@ -868,7 +896,7 @@ final class SendStageView: UIView {
             b.view.center = CGPoint(x: x, y: y)
             b.view.transform = CGAffineTransform(scaleX: kk, y: kk)
             b.view.rippleBox.alpha = 1 - e
-            b.view.label.alpha = b.removedAt != nil ? 0 : max(0, 1 - e * 1.2)
+            b.view.setContentAlpha(b.removedAt != nil ? 0 : max(0, 1 - e * 1.2))
             b.view.isUserInteractionEnabled = !busy && b.removedAt == nil
             if speed > 1 {
                 b.view.setStretch(ux: b.vx / speed, uy: b.vy / speed, s: stretch)

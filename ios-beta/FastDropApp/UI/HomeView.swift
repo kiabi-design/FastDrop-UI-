@@ -170,7 +170,7 @@ struct HomeView: View {
     private func bottomRow(_ p: GlassPalette, _ groupList: [BubbleGroup]) -> some View {
         var picks = 0
         for g in groupList {
-            picks += g.key == "more" ? g.keys.count : 1
+            picks += g.keys.count
         }
         var bytes = 0
         for item in model.queue { bytes += item.sizeBytes }
