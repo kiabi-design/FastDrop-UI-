@@ -145,7 +145,7 @@ private func stBack(_ x: CGFloat) -> CGFloat {
     return 1 + (c + 1) * u * u * u + c * u * u
 }
 
-private let stageAccent = UIColor(red: 0.20, green: 0.66, blue: 0.34, alpha: 1)
+private let stageAccent = UIColor(red: 0.24, green: 0.50, blue: 0.88, alpha: 1)
 
 // MARK: - Пузырь
 
@@ -456,8 +456,8 @@ final class SendStageView: UIView {
         sbi.layer.borderColor = UIColor(white: 1, alpha: 0.9).cgColor
         sbiGradient.frame = box
         sbiGradient.colors = [
-            UIColor(red: 0.16, green: 0.58, blue: 0.30, alpha: 0.80).cgColor,
-            UIColor(red: 0.07, green: 0.40, blue: 0.20, alpha: 0.55).cgColor,
+            UIColor(red: 0.20, green: 0.46, blue: 0.88, alpha: 0.80).cgColor,
+            UIColor(red: 0.09, green: 0.28, blue: 0.64, alpha: 0.55).cgColor,
         ]
         sbiGradient.startPoint = CGPoint(x: 0.1, y: 0.0)
         sbiGradient.endPoint = CGPoint(x: 0.9, y: 1.0)

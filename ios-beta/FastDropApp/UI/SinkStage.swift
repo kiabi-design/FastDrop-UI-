@@ -22,7 +22,7 @@ private func skBack(_ x: CGFloat) -> CGFloat {
     return 1 + (c + 1) * u * u * u + c * u * u
 }
 
-private let skMint = UIColor(red: 0.36, green: 0.78, blue: 0.50, alpha: 0.95)
+private let skMint = UIColor(red: 0.42, green: 0.66, blue: 0.98, alpha: 0.95)
 private let skRed = UIColor(red: 1.0, green: 0.38, blue: 0.34, alpha: 0.95)
 
 @MainActor
@@ -73,7 +73,7 @@ private final class SinkBubble {
 
         track.path = path
         track.fillColor = UIColor.clear.cgColor
-        track.strokeColor = UIColor(red: 0.20, green: 0.66, blue: 0.34, alpha: 0.22).cgColor
+        track.strokeColor = UIColor(red: 0.24, green: 0.50, blue: 0.88, alpha: 0.22).cgColor
         track.lineWidth = 3
         view.layer.addSublayer(track)
 
@@ -155,7 +155,7 @@ final class SinkStageView: UIView {
         holeFill.type = .radial
         holeFill.colors = [
             UIColor.black.cgColor,
-            UIColor(red: 0.01, green: 0.07, blue: 0.03, alpha: 1).cgColor,
+            UIColor(red: 0.01, green: 0.03, blue: 0.09, alpha: 1).cgColor,
         ]
         holeFill.startPoint = CGPoint(x: 0.5, y: 0.5)
         holeFill.endPoint = CGPoint(x: 1.0, y: 1.0)
@@ -168,10 +168,10 @@ final class SinkStageView: UIView {
         swirl.frame = swirlHost.bounds
         swirl.type = .conic
         swirl.colors = [
-            UIColor(red: 0.36, green: 0.78, blue: 0.50, alpha: 0).cgColor,
-            UIColor(red: 0.36, green: 0.78, blue: 0.50, alpha: 0.6).cgColor,
-            UIColor(red: 0.36, green: 0.78, blue: 0.50, alpha: 0).cgColor,
-            UIColor(red: 0.36, green: 0.78, blue: 0.50, alpha: 0).cgColor,
+            UIColor(red: 0.42, green: 0.66, blue: 0.98, alpha: 0).cgColor,
+            UIColor(red: 0.42, green: 0.66, blue: 0.98, alpha: 0.6).cgColor,
+            UIColor(red: 0.42, green: 0.66, blue: 0.98, alpha: 0).cgColor,
+            UIColor(red: 0.42, green: 0.66, blue: 0.98, alpha: 0).cgColor,
         ]
         swirl.locations = [0, 0.35, 0.7, 1]
         swirl.startPoint = CGPoint(x: 0.5, y: 0.5)

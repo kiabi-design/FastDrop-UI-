@@ -36,7 +36,7 @@ extension Color {
 struct GlassPalette {
     let isWhite: Bool
 
-    var accent: Color { isWhite ? Color(hex: 0x1F8F4A) : Color(hex: 0x38AD5C) }
+    var accent: Color { isWhite ? Color(hex: 0x1F6FD0) : Color(hex: 0x3F83E0) }
     var fg: Color { isWhite ? Color(hex: 0x0B0B12) : .white }
     var subtle: Color { isWhite ? Color(hex: 0x0B0B12, alpha: 0.6) : Color.white.opacity(0.65) }
     var danger: Color { Color(hex: 0xFF6B7A) }
@@ -92,7 +92,7 @@ struct LiquidBackground<Content: View>: View {
 
     var body: some View {
         ZStack {
-            (isWhite ? Color(hex: 0xE3EEE6) : Color.black)
+            (isWhite ? Color(hex: 0xEDF0F5) : Color.black)
                 .ignoresSafeArea()
             MetalBackgroundView(
                 isWhite: isWhite,
@@ -100,7 +100,6 @@ struct LiquidBackground<Content: View>: View {
                 active: active && scenePhase == .active
             )
             .ignoresSafeArea()
-            .opacity(isWhite ? 0.75 : 0.5)
             content
         }
     }

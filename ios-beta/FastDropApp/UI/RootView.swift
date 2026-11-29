@@ -36,7 +36,7 @@ struct RootView: View {
         .animation(.easeOut(duration: 0.2), value: model.toastText)
         .environment(\.isWhite, isWhite)
         .preferredColorScheme(isWhite ? .light : .dark)
-        .background(isWhite ? Color(hex: 0xE3EEE6) : Color.black)
+        .background(isWhite ? Color(hex: 0xEDF0F5) : Color.black)
         .onDrop(of: [UTType.item], isTargeted: $model.dropHover) { providers in
             model.handleDrop(providers)
             return true
