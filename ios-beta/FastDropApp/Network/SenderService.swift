@@ -35,6 +35,11 @@ enum SenderService {
         var interval = 0
         var last = Date()
 
+        // Получатель сохранил часть файла — продолжаем с места обрыва.
+        if offset > 0 && item.rawBytes == nil {
+            await progress(SendProgress(sent: offset, total: item.sizeBytes, bytes: 0, elapsedMs: 0))
+        }
+
         if let raw = item.rawBytes {
             if sent < raw.count {
                 try await conn.sendChunk(raw.subdata(in: sent..<raw.count))
