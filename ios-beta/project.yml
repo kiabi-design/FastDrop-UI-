@@ -21,6 +21,8 @@ targets:
       - path: FastDropApp
         excludes:
           - "Info.plist"
+    dependencies:
+      - target: FastDropWidgets
     settings:
       base:
         PRODUCT_NAME: FastDropApp
@@ -29,6 +31,25 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: NO
+
+  FastDropWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FastDropWidgets
+        excludes:
+          - "Info.plist"
+      - path: FastDropApp/Shared
+    settings:
+      base:
+        PRODUCT_NAME: FastDropWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.kiabi.fastdrop.beta.widgets
+        INFOPLIST_FILE: FastDropWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
         SWIFT_EMIT_LOC_STRINGS: NO
 
 schemes:
