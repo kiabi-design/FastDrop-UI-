@@ -3,7 +3,7 @@ import Foundation
 enum Fmt {
     static func size(_ bytes: Int) -> String {
         if bytes <= 0 { return "0 Б" }
-        let units = ["Б", "КБ", "МБ", "ГБ"]
+        let units = ["Б", "КБ", "МБ", "ГБ", "ТБ"]
         var v = Double(bytes)
         var i = 0
         while v >= 1024 && i < units.count - 1 {
@@ -19,7 +19,8 @@ enum Fmt {
         if b <= 0 { return "0 Б" }
         if b < 1024 * 1024 { return String(format: "%.1f КБ", Double(b) / 1024) }
         if b < 1024 * 1024 * 1024 { return String(format: "%.2f МБ", Double(b) / (1024 * 1024)) }
-        return String(format: "%.2f ГБ", Double(b) / (1024 * 1024 * 1024))
+        if b < 1024 * 1024 * 1024 * 1024 { return String(format: "%.2f ГБ", Double(b) / (1024 * 1024 * 1024)) }
+        return String(format: "%.2f ТБ", Double(b) / (1024.0 * 1024 * 1024 * 1024))
     }
 
     static func eta(remaining: Int, speedMBps: Double) -> String {
