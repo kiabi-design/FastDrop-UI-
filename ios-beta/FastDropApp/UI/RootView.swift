@@ -6,9 +6,12 @@ import UniformTypeIdentifiers
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @State private var live = LiveActivityController()
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let isWhite = model.settings.isWhiteTheme
+        let transferActive = model.busy || model.rxSeriesActive
         let importerTypes: [UTType] = (model.importerMode == .files) ? [.item] : [.folder]
 
         ZStack {
@@ -52,8 +55,14 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.restartNetwork() }
         }
-        .onChange(of: model.busy) { _, busy in
-            UIApplication.shared.isIdleTimerDisabled = busy
+        .onChange(of: transferActive) { _, active in
+            // Пока идёт передача: экран не гаснет, приложение не засыпает, статус в Dynamic Island.
+            UIApplication.shared.isIdleTimerDisabled = active
+            BackgroundKeeper.shared.setActive(active)
+            live.sync(model)
+        }
+        .onReceive(ticker) { _ in
+            live.sync(model)
         }
         .task { await model.bootstrap() }
     }
