@@ -363,7 +363,13 @@ final class SendStageView: UIView {
     var onToast: ((String) -> Void)?
     weak var bridge: StageBridge?
 
-    var hasFiles = false { didSet { refreshHint() } }
+    var hasFiles = false {
+        didSet {
+            refreshHint()
+            // Все файлы отправлены: галочка, «набухание» и вспышка.
+            if triggered && oldValue && !hasFiles { sbi.setState(.success) }
+        }
+    }
     var ipValid = false { didSet { refreshHint() } }
     var isWhite = false { didSet { applyTheme() } }
     var windowOpen = false { didSet { windowChanged(from: oldValue) } }
@@ -377,9 +383,7 @@ final class SendStageView: UIView {
     private let send = UIView()
     private let glowView = UIView()
     private let ring = UIView()
-    private let sbi = UIView()
-    private let sbiGradient = CAGradientLayer()
-    private let plane = UIImageView()
+    private let sbi = ActionButtonView(frame: CGRect(x: 0, y: 0, width: 84, height: 84))
     private let hint = UILabel()
     private let chev = UIImageView()
 
@@ -449,29 +453,7 @@ final class SendStageView: UIView {
         send.addSubview(glowView)
 
         sbi.frame = box
-        sbi.isUserInteractionEnabled = false
-        sbi.layer.cornerRadius = 42
-        sbi.layer.masksToBounds = true
-        sbi.layer.borderWidth = 0.5
-        sbi.layer.borderColor = UIColor(white: 1, alpha: 0.9).cgColor
-        sbiGradient.frame = box
-        sbiGradient.colors = [
-            UIColor(red: 0.20, green: 0.46, blue: 0.88, alpha: 0.80).cgColor,
-            UIColor(red: 0.09, green: 0.28, blue: 0.64, alpha: 0.55).cgColor,
-        ]
-        sbiGradient.startPoint = CGPoint(x: 0.1, y: 0.0)
-        sbiGradient.endPoint = CGPoint(x: 0.9, y: 1.0)
-        sbi.layer.addSublayer(sbiGradient)
         send.addSubview(sbi)
-
-        let config = UIImage.SymbolConfiguration(pointSize: 30, weight: .regular)
-        plane.image = UIImage(systemName: "paperplane", withConfiguration: config)
-        plane.tintColor = .white
-        plane.contentMode = .center
-        plane.frame = box
-        plane.transform = CGAffineTransform(rotationAngle: -8 * CGFloat.pi / 180)
-        plane.isUserInteractionEnabled = false
-        sbi.addSubview(plane)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
@@ -549,7 +531,8 @@ final class SendStageView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let pSend = convert(point, to: send)
-        if send.point(inside: pSend, with: event) { return send }
+        let hitRect = CGRect(x: -6, y: -30, width: 136, height: 120)
+        if hitRect.contains(pSend) { return send }
         if dragging || triggered { return nil }
         for b in bubbles.reversed() {
             let q = convert(point, to: b.view)
@@ -688,6 +671,7 @@ final class SendStageView: UIView {
             spring = false
             vx = 0
             vy = 0
+            sbi.setState(.merged)
             Haptic.light()
             link?.isPaused = false
         case .changed:
@@ -735,6 +719,11 @@ final class SendStageView: UIView {
             }
             Haptic.medium()
             link?.isPaused = false
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self else { return }
+                if !self.dragging && !self.triggered { self.sbi.setState(.idle) }
+            }
         }
     }
 
@@ -743,6 +732,7 @@ final class SendStageView: UIView {
         triggered = true
         dragging = false
         sawWindow = false
+        sbi.setState(.pending)
         let rest = restCenter()
         tx = bounds.midX - rest.x
         ty = bounds.midY - rest.y
@@ -771,6 +761,18 @@ final class SendStageView: UIView {
         ty = 0
         spring = true
         link?.isPaused = false
+
+        if sbi.state == .success {
+            // Галочка остаётся на секунду, потом кнопка снова «отпускает» каплю.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_300_000_000)
+                guard let self else { return }
+                if !self.dragging && !self.triggered { self.sbi.setState(.idle) }
+            }
+        } else {
+            // Отмена или ошибка: капля снова отделяется.
+            sbi.setState(.idle)
+        }
     }
 
     // MARK: Кадр (порт frame() из концепта)
@@ -931,7 +933,9 @@ final class SendStageView: UIView {
         }
 
         let hh = stSmooth(0.72, 1, p)
-        if bubbles.isEmpty {
+        if sbi.state == .success {
+            sbi.alpha = 1
+        } else if bubbles.isEmpty {
             sbi.alpha = 0.45
         } else {
             sbi.alpha = canSend ? 1 - hh : 0.55
