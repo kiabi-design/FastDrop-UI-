@@ -51,6 +51,8 @@ struct GooUniforms {
     var glowBlur: Float
     var glowShift: Float
     var rim: Float
+    var color2: SIMD4<Float>
+    var extra: SIMD4<Float>
 }
 
 /// Рисует «жидкие» круги в прозрачный MTKView.
@@ -64,11 +66,15 @@ final class GooRenderer: NSObject, MTKViewDelegate {
     var rimAlpha: Float = 0.62
     var glowAlpha: Float = 0.2
     var smoothing: Float = 34
+    /// Для кнопки: цвет внизу справа (rgb + прозрачность); без него тело одноцветное.
+    var color2: SIMD4<Float>? = nil
+    /// Вспышка света (0…1) при успехе.
+    var flash: Float = 0
 
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
 
-    func attach(to view: MTKView, manual: Bool) {
+    func attach(to view: MTKView, manual: Bool, fragment: String = "gooFragment") {
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = true
         view.isOpaque = false
@@ -85,11 +91,11 @@ final class GooRenderer: NSObject, MTKViewDelegate {
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
               let vertex = library.makeFunction(name: "gooVertex"),
-              let fragment = library.makeFunction(name: "gooFragment") else { return }
+              let fragmentFunction = library.makeFunction(name: fragment) else { return }
 
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = vertex
-        desc.fragmentFunction = fragment
+        desc.fragmentFunction = fragmentFunction
         desc.colorAttachments[0].pixelFormat = view.colorPixelFormat
         self.pipeline = try? device.makeRenderPipelineState(descriptor: desc)
         self.queue = queue
@@ -122,8 +128,9 @@ final class GooRenderer: NSObject, MTKViewDelegate {
             packed.append(SIMD4<Float>(0, 0, 0, 0))
         }
 
+        let bodyColor = SIMD4<Float>(color.x, color.y, color.z, bodyAlpha)
         var uniforms = GooUniforms(
-            color: SIMD4<Float>(color.x, color.y, color.z, bodyAlpha),
+            color: bodyColor,
             width: Float(view.bounds.width),
             height: Float(view.bounds.height),
             count: Float(list.prefix(48).count),
@@ -131,7 +138,9 @@ final class GooRenderer: NSObject, MTKViewDelegate {
             glowAlpha: glowAlpha,
             glowBlur: 16,
             glowShift: 6,
-            rim: rimAlpha
+            rim: rimAlpha,
+            color2: color2 ?? bodyColor,
+            extra: SIMD4<Float>(flash, 0, 0, 0)
         )
 
         enc.setRenderPipelineState(pipeline)
